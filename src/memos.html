@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>メモ</title>
+<style>
+  :root { --bg: #f3f3ef; --panel: #fdfdfc; --line: #e4e4dd; --text: #242520; --muted: #73746c; --placeholder: #aaaba3;
+    --accent: #5557a8; --accent-hover: #494b97; --accent-soft: #ececf7; --danger: #b5524e; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; height: 100vh; display: flex; color: var(--text);
+    font: 14px/1.5 system-ui, "Yu Gothic UI", "Segoe UI", Meiryo, sans-serif;
+    background: linear-gradient(115deg, #f3f3ef 45%, #e9e9e6 100%); }
+  button { font: inherit; cursor: pointer; height: 35px; padding: 0 16px; color: var(--muted); background: #fff;
+    border: 1px solid var(--line); border-radius: 10px; white-space: nowrap; }
+  button:hover { background: #f7f7f4; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { color: #fff; font-weight: 700; background: var(--accent); border-color: var(--accent);
+    box-shadow: 0 4px 12px rgba(85, 87, 168, .22); }
+  button.primary:hover { background: var(--accent-hover); }
+
+  /* サイドバー */
+  aside { width: 288px; flex: none; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); }
+  .tabs { display: flex; gap: 4px; margin: 15px 13px 0; padding: 4px; background: #f8f8f5; border: 1px solid #ecece8; border-radius: 14px; }
+  .tab { flex: 1; height: 35px; padding: 0; border: 0; background: transparent; color: var(--muted); font-weight: 700; border-radius: 10px; }
+  .tab:hover { background: rgba(255, 255, 255, .6); }
+  .tab.active { background: #fff; color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .1); }
+  .bar { padding: 16px 13px 0; }
+  #new { width: 100%; height: 38px; font-size: 15px; border-radius: 12px; }
+  ul { list-style: none; margin: 0; padding: 12px 8px; }
+  aside ul { flex: 1; overflow: auto; }
+  li { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 10px; cursor: pointer; }
+  li:hover { background: var(--bg); }
+  li.active { background: var(--accent-soft); font-weight: 600; }
+  li span.t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .15); }
+  .foot { display: flex; gap: 8px; padding: 15px 13px 14px; border-top: 1px solid var(--line); }
+  .foot button { flex: 1; padding: 0 8px; }
+
+  /* メイン */
+  .pane { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: auto; padding: 28px 56px 32px; }
+  #title { width: 100%; padding: 4px 0 14px; font: inherit; font-size: 24px; font-weight: 700; color: var(--text);
+    background: transparent; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; outline: none; }
+  #title:focus { border-bottom-color: var(--accent); }
+  label { margin: 22px 0 10px; font-size: 12px; font-weight: 700; color: var(--muted); }
+  .pane > * { flex-shrink: 0; }
+  .pane > textarea { flex-shrink: 1; }
+  input[type=text], textarea { width: 100%; font: inherit; font-size: 15px; color: var(--text); background: #fff;
+    border: 1px solid var(--line); border-radius: 12px; padding: 0 13px; height: 43px; }
+  textarea { flex: 1; min-height: 220px; height: auto; padding: 12px 13px; line-height: 1.7; border-radius: 14px; resize: none; }
+  input[type=text]:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(85, 87, 168, .15); }
+  ::placeholder { color: var(--placeholder); }
+  /* 入力欄の右側にエラーを出す(幅が足りなければ折り返して直下に出る) */
+  .field-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+  .field-row input[type=text] { flex: 1 1 320px; width: auto; min-width: 0; }
+  .field-row > button { flex: none; }
+  .field-error { flex: 1 1 240px; color: var(--danger); font-size: 13px; font-weight: 600; line-height: 1.4; }
+  input[type=text].invalid { border-color: var(--danger); box-shadow: 0 0 0 3px rgba(181, 82, 78, .15); }
+  .dates, .colors { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .dates { padding-left: 9px; }
+  #date-chips { padding-left: 0; }
+  #date-chips:empty { display: none; }
+  #add-date { height: 34px; padding: 0 12px; font: inherit; font-size: 15px; color: var(--text); background: #fff;
+    border: 1px solid var(--line); border-radius: 10px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; height: 34px; padding: 0 6px 0 12px; background: #fff;
+    border: 1px solid var(--line); border-radius: 999px; }
+  .chip button { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); }
+  .chip button:hover { background: var(--bg); }
+  .swatch { flex: none; width: 32px; height: 32px; padding: 0; border: 3px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #d6d6ce; }
+  .swatch.active { box-shadow: 0 0 0 2px var(--accent); }
+  #add-color { width: 44px; height: 32px; padding: 0; border: 0; background: none; cursor: pointer; }
+  #add-color::-webkit-color-swatch-wrapper { padding: 0; }
+  #add-color::-webkit-color-swatch { border: 0; border-radius: 8px; }
+  #del-color { background: #f4f4f0; border-color: #ebebe6; }
+  .actions { display: flex; align-items: center; gap: 14px; margin-top: 24px; padding-top: 28px; border-top: 1px solid var(--line); }
+  #save { height: 38px; padding: 0 31px; font-size: 15px; border-radius: 12px; }
+  #delete { flex: none; height: 38px; padding: 0 12px; font-size: 15px; color: var(--danger); background: none; border: 0; }
+  #delete:hover { background: rgba(181, 82, 78, .08); }
+  #status { color: var(--muted); font-size: 14px; }
+
+  /* カレンダー */
+  .cal-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .cal-head strong { font-size: 20px; min-width: 120px; text-align: center; }
+  .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+  .dow { text-align: center; font-size: 12px; font-weight: 700; color: var(--muted); }
+  .day { height: auto; min-height: 68px; padding: 8px 10px; display: flex; flex-direction: column; align-items: flex-start;
+    justify-content: space-between; text-align: left; color: var(--text); background: #fff; border-radius: 12px; }
+  .day.selected { background: var(--accent-soft); border-color: #c9cae6; }
+  .day.today { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); font-weight: 700; }
+  .day .dots { display: flex; gap: 3px; flex-wrap: wrap; }
+  #day-panel { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+  #day-panel h3 { margin: 0 0 8px; font-size: 16px; }
+  #day-panel p { color: var(--muted); margin: 6px 0 12px; }
+  #day-panel ul { padding: 0 0 12px; }
+  /* タグの選択 */
+  #tag-picker { display: flex; flex-direction: column; gap: 12px; margin-bottom: 10px; }
+  .tg-head { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tg-head button { height: 30px; padding: 0 12px; font-size: 13px; }
+  .tg h4 { margin: 0 0 6px; font-size: 12px; font-weight: 700; color: var(--muted); }
+  .tg-gh { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .tg-gh h4 { margin: 0 6px 0 0; font-size: 13px; color: var(--text); }
+  .tchips { display: flex; flex-wrap: wrap; gap: 6px; }
+  button.tchip { height: 30px; padding: 0 13px; border-radius: 15px; color: var(--text); }
+  button.tchip.on { color: #fff; font-weight: 700; background: var(--accent); border-color: var(--accent); }
+  button.tchip.on::before { content: "✓ "; }
+  span.tchip.edit, span.tchip.editing-tag { display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px 2px 12px; background: #fff;
+    border: 1px solid var(--line); border-radius: 17px; }
+  span.tchip .name { margin-right: 4px; }
+  button.mini { height: 24px; min-width: 24px; padding: 0 6px; font-size: 12px; border-radius: 12px; }
+  button.mini.danger, .tg button.danger { color: var(--danger); }
+  .tg-add { display: flex; gap: 6px; margin-top: 8px; }
+  .tg-add input, input.tg-rename { flex: 1 1 200px; min-width: 0; width: auto; height: 30px; padding: 0 10px; font-size: 13px; }
+  .tg-add button { height: 30px; padding: 0 12px; font-size: 13px; }
+  .tg-empty { margin: 0; color: var(--muted); font-size: 13px; }
+  /* タグ編集: グループがタグを包み、削除ボタン以外はどこに触れてもドラッグで動かせる */
+  .tg-hint { margin: 0; color: var(--muted); font-size: 12px; }
+  .tg.editing { padding: 10px 12px 12px; background: #fff; border: 1px solid var(--line); border-radius: 14px; }
+  .tg.editing:not(.free):not(.hidden-zone) { cursor: grab; }
+  .tg.editing .tchip.edit { cursor: grab; user-select: none; }
+  .tg.editing h4 { user-select: none; }
+  .tg.hidden-zone { background: #f8f8f5; border-style: dashed; }
+  .tg.hidden-zone .tg-hint { margin-top: 6px; }
+  .tg.dragging, .tchip.dragging { opacity: .4; }
+  .tg.drop-target { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(85, 87, 168, .15); }
+  .tg.drop-empty .tchips { min-height: 34px; outline: 2px dashed var(--accent); border-radius: 10px; }
+  .tchip.ins-before { box-shadow: -3px 0 0 var(--accent); }
+  .tchip.ins-after { box-shadow: 3px 0 0 var(--accent); }
+  .tg.ins-before { box-shadow: 0 -3px 0 var(--accent); }
+  .tg.ins-after { box-shadow: 0 3px 0 var(--accent); }
+  /* タグの欄の折りたたみ */
+  .fold-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 22px 0 10px; }
+  .fold-head label { margin: 0; }
+  .fold-toggle { flex: none; width: 30px; height: 30px; padding: 0; border-radius: 15px; font-size: 14px; line-height: 1; transition: transform .15s; }
+  .fold-toggle[aria-expanded="true"] { transform: rotate(180deg); }
+  .tags-summary { margin: 0 0 4px; padding: 8px 12px; background: #fff; border: 1px solid var(--line); border-radius: 12px; color: var(--muted); font-size: 13px; }
+  /* サイドパネル(ページの横): 選んだメモの表示・編集だけ。一覧・新規・カレンダー・タグ候補の編集は、広い画面で行う */
+  .panel-only, #panel-empty { display: none; }
+  body.panel .panel-only { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+  body.panel aside, body.panel #calendar { display: none !important; }
+  body.panel .pane { padding: 16px 14px 24px; }
+  body.panel #title { font-size: 18px; }
+  body.panel .tg-head { display: none; }
+  body.panel.panel-empty #panel-empty { display: block; margin: 8px 0 0; color: var(--muted); }
+  body.panel.panel-empty #editor > :not(#panel-bar):not(#panel-empty) { display: none; }
+</style>
+</head>
+<body>
+<aside>
+  <div class="tabs"><button id="tab-memo" class="tab active">メモ</button><button id="tab-cal" class="tab">カレンダー</button></div>
+  <div class="bar"><button id="new" class="primary">＋ 新規メモ</button></div>
+  <ul id="list"></ul>
+  <div class="foot"><button id="export">書き出し</button><button id="import-btn">読み込み</button></div>
+  <input type="file" id="import" accept="application/json" hidden>
+</aside>
+<main id="editor" class="pane">
+  <div id="panel-bar" class="panel-only"><button id="open-wide" type="button">広い画面で開く ↗</button></div>
+  <p id="panel-empty">ページ上のハイライトをクリックすると、ここにそのメモが表示されます。新しいメモの作成や、メモの一覧は、広い画面で行えます。</p>
+  <input type="text" id="title" placeholder="タイトル">
+  <div class="fold-head">
+    <label>タグ(押して付け外しします。ページ内でこの文字列と一致した箇所がハイライトされます)</label>
+    <button id="tags-toggle" class="fold-toggle" type="button" aria-expanded="true" aria-controls="tags-body" title="タグの欄を折りたたむ・開く">∨</button>
+  </div>
+  <div id="tags-summary" class="tags-summary" hidden></div>
+  <div id="tags-body">
+    <div id="tag-picker"></div>
+    <div class="field-row">
+      <input type="text" id="tags" placeholder="候補にないタグを追加(例: 引っ越し先。Enterで追加)" aria-describedby="tags-error">
+      <button id="tag-add" type="button">追加</button>
+      <span id="tags-error" class="field-error" role="alert" hidden></span>
+    </div>
+  </div>
+  <label>日付タグ(ページ内の月日の表記と一致した箇所がハイライトされます。年は問いません)</label>
+  <div class="dates"><span id="date-chips" class="dates"></span><input type="date" id="add-date" title="日付を追加"></div>
+  <label>マーカーの色</label>
+  <div class="colors">
+    <span id="swatches" class="colors"></span>
+    <input type="color" id="add-color" value="#d9d9d2" title="色を追加">
+    <button id="del-color" type="button">選択中の色をパレットから削除</button>
+  </div>
+  <label>本文</label>
+  <textarea id="body"></textarea>
+  <div class="actions">
+    <button id="save" class="primary">保存</button>
+    <button id="delete">削除</button>
+    <span id="status"></span>
+  </div>
+</main>
+<main id="calendar" class="pane" hidden>
+  <div class="cal-head"><button id="prev">◀</button><strong id="cal-label"></strong><button id="next">▶</button><button id="today">今日</button></div>
+  <div id="cal-grid" class="cal-grid"></div>
+  <div id="day-panel"></div>
+</main>
+<script src="memos.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "name": "memo-linker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && node build.mjs",
+    "test": "node --test test/match.test.mjs test/dates.test.mjs test/content.test.mjs test/memos.test.mjs test/taggroups.test.mjs test/dnd.test.mjs test/background.test.mjs"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.9",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.0.1",
+    "typescript": "^7.0.2"
+  }
+}

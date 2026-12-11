@@ -1,0 +1,18 @@
+.memo-linker-hl {
+  background-color: var(--ml-c, #fff176) !important;
+  background-image: none !important;
+  color: #1a1a1a !important;
+  cursor: pointer !important;
+  border-radius: 3px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  transition: filter 0.15s;
+}
+.memo-linker-hl:hover {
+  filter: brightness(0.9);
+}
+/* 今日の日付に一致した箇所は赤い枠で強調 */
+.memo-linker-today {
+  outline: 2px solid #e53935 !important;
+  outline-offset: 1px;
+}
