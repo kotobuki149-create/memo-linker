@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
-    "test": "node --test test/match.test.mjs test/dates.test.mjs test/content.test.mjs test/memos.test.mjs test/density.test.mjs test/rules.test.mjs test/schedule.test.mjs test/migrate.test.mjs test/colors.test.mjs test/taggroups.test.mjs test/dnd.test.mjs test/background.test.mjs"
+    "test": "node --test test/match.test.mjs test/dates.test.mjs test/content.test.mjs test/memos.test.mjs test/density.test.mjs test/rules.test.mjs test/schedule.test.mjs test/migrate.test.mjs test/taggroups.test.mjs test/dnd.test.mjs test/background.test.mjs test/extract.test.mjs"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.9",

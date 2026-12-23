@@ -1,4 +1,4 @@
-import { CASE_SENSITIVE, DateIndex, MatchRange, mergeRanges } from "./match";
+import { CASE_SENSITIVE, atBoundary, DateIndex, MatchRange, mergeRanges } from "./match";
 import { Hit, MemoTags, MIN_MEMO_KINDS, analyzeMemo } from "./density";
 import { Matched, rankMatched } from "./candidates";
 import { findDates, todayKey } from "./dates";
@@ -20,9 +20,11 @@ function isSkippable(node: Node): boolean {
   return !p || p.isContentEditable || p.closest(SKIP_SELECTOR) !== null;
 }
 
-export type ColorOf = (memoIds: string[]) => string;
+/** 日付で一致したメモも、同じ優先順位と上位3件の枠に入れるための情報 */
+export type DateMemo = Omit<Matched, "kinds"> & { dates: string[] };
+let wrapped: { original: Text; parts: ChildNode[] }[] = [];
 
-function wrap(t: Text, ranges: MatchRange[], colorOf: ColorOf) {
+function wrap(t: Text, ranges: MatchRange[]) {
   if (!ranges.length) return;
   const text = t.data;
   const frag = document.createDocumentFragment();
@@ -31,15 +33,14 @@ function wrap(t: Text, ranges: MatchRange[], colorOf: ColorOf) {
     if (r.start > pos) frag.append(text.slice(pos, r.start));
     const span = document.createElement("span");
     span.className = HL_CLASS;
-    if (r.today) span.classList.add("memo-linker-today");
     if (r.tags.length) span.dataset.mlTag = "1"; // タグに由来するマーカー(「控えめ」の表示は、これだけに効く)
     span.dataset.memoIds = r.memoIds.join(",");
-    span.style.setProperty("--ml-c", colorOf(r.memoIds));
     span.textContent = text.slice(r.start, r.end);
     frag.append(span);
     pos = r.end;
   }
   if (pos < text.length) frag.append(text.slice(pos));
+  wrapped.push({ original: t, parts: [...frag.childNodes] });
   t.replaceWith(frag);
 }
 
@@ -82,7 +83,7 @@ const tagMemosOf = (sets: MemoTags[]): Map<string, string[]> => {
  * 戻り値は、その上位のメモ(優先順位の順)。showTagMarkers が false のときは、タグのマーカーを出さない(判定と戻り値は同じ。日付のマーカーは、この設定の対象外)。
  * 呼ぶ前に、前回のマーカーを clearHighlights() で外しておくこと。
  */
-export function applyHighlights(sets: MemoTags[], colorOf: ColorOf, dateIndex: DateIndex = new Map(), showTagMarkers = true): Matched[] {
+export function applyHighlights(sets: MemoTags[], dateIndex: DateIndex = new Map(), showTagMarkers = true, dateMemos = new Map<string, DateMemo>()): Matched[] {
   if (!document.body || (!sets.length && !dateIndex.size)) return [];
   const tagMemos = tagMemosOf(sets);
   const tags = [...tagMemos.keys()];
@@ -100,7 +101,7 @@ export function applyHighlights(sets: MemoTags[], colorOf: ColorOf, dateIndex: D
       for (const t of tags) {
         if (t.length > hay.length) continue;
         for (let i = hay.indexOf(t); i !== -1; i = hay.indexOf(t, i + 1)) {
-          located.push({ pos: base + i, end: base + i + t.length, tag: t, n, s: i, e: i + t.length });
+          if (atBoundary(hay, i, i + t.length)) located.push({ pos: base + i, end: base + i + t.length, tag: t, n, s: i, e: i + t.length });
         }
       }
     });
@@ -126,10 +127,28 @@ export function applyHighlights(sets: MemoTags[], colorOf: ColorOf, dateIndex: D
     matched.push({ memoId: id, tier: s.tier, days: s.days, important: s.important, kinds, updatedAt: s.updatedAt });
   }
   // 優先順位をつけ、上位のメモだけを表示対象にする(非表示のメモは、ここに届く前に除かれている)
+  const dateHits = nodes.flatMap(({ node }, n) =>
+    (dateIndex.size ? findDates(node.data) : []).map((d) => ({
+      n,
+      d,
+      // ページに年があれば、単発の日付は年まで一致が必要(毎年の日付は月日だけ)
+      ids: (dateIndex.get(d.key) ?? []).filter((id) => {
+        const dates = dateMemos.get(id)?.dates;
+        return !d.year || !dates || dates.includes(d.key) || dates.includes(`${d.year}-${d.key}`);
+      }),
+    })),
+  );
+  for (const id of new Set(dateHits.flatMap((h) => h.ids))) {
+    const info = dateMemos.get(id);
+    if (!info || matched.some((m) => m.memoId === id)) continue;
+    const { dates: _dates, ...rest } = info;
+    matched.push({ ...rest, kinds: 0 });
+  }
   const top = rankMatched(matched);
+  const topIds = new Set(top.map((m) => m.memoId));
   const chosen = new Map<number, Set<string>>(); // 出現 → それを選んだメモ
   for (const m of top) {
-    for (const idx of picks.get(m.memoId)!) {
+    for (const idx of picks.get(m.memoId) ?? []) {
       const set = chosen.get(idx);
       if (set) set.add(m.memoId);
       else chosen.set(idx, new Set([m.memoId]));
@@ -149,16 +168,11 @@ export function applyHighlights(sets: MemoTags[], colorOf: ColorOf, dateIndex: D
       add(h.n, { start: h.s, end: h.e, memoIds: [...ids], tags: [h.tag] });
     }
   }
-  if (dateIndex.size) {
-    nodes.forEach(({ node }, n) => {
-      if (node.data.length < 4) return;
-      for (const d of findDates(node.data)) {
-        const ids = dateIndex.get(d.key);
-        if (ids) add(n, { start: d.start, end: d.end, memoIds: ids, tags: [], today: d.key === today });
-      }
-    });
+  for (const { n, d, ids } of dateHits) {
+    const memoIds = ids.filter((id) => topIds.has(id));
+    if (memoIds.length) add(n, { start: d.start, end: d.end, memoIds, tags: [], today: d.key === today });
   }
-  for (const [n, ranges] of perNode) wrap(nodes[n].node, mergeRanges(ranges), colorOf);
+  for (const [n, ranges] of perNode) wrap(nodes[n].node, mergeRanges(ranges));
   return top;
 }
 
@@ -178,14 +192,14 @@ export function hasCandidate(root: Node, sets: MemoTags[], dateIndex: DateIndex 
   return false;
 }
 
-/** マーカーを外して元の文字に戻す。結合し直すのは、外した場所の親だけ(ページ全体のテキストノードを触らないため) */
+/** マーカーを外し、元のテキストノードそのものを戻す(ページ側が持つ参照を壊さない。normalize で結合もしない) */
 export function clearHighlights(): void {
-  const spans = document.querySelectorAll("." + HL_CLASS);
-  if (!spans.length) return;
-  const parents = new Set<Node>();
-  spans.forEach((s) => {
-    if (s.parentNode) parents.add(s.parentNode);
-    s.replaceWith(document.createTextNode(s.textContent ?? ""));
-  });
-  parents.forEach((p) => p.normalize());
+  for (const { original, parts } of wrapped) {
+    const first = parts.find((p) => p.parentNode);
+    if (!first) continue; // ページ側が消した場所は、戻さない
+    first.before(original);
+    parts.forEach((p) => p.remove());
+  }
+  wrapped = [];
+  document.querySelectorAll("." + HL_CLASS).forEach((s) => s.replaceWith(s.textContent ?? ""));
 }

@@ -33,7 +33,7 @@
   li:hover { background: var(--bg); }
   li.active { background: var(--accent-soft); font-weight: 600; }
   li span.t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .15); }
+  .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #fff176; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .15); }
   .foot { display: flex; gap: 8px; padding: 15px 13px 14px; border-top: 1px solid var(--line); }
   .foot button { flex: 1; padding: 0 8px; }
 
@@ -225,11 +225,9 @@
 </head>
 <body>
 <aside>
-  <div class="tabs"><button id="tab-memo" class="tab active">メモ</button><button id="tab-cal" class="tab">カレンダー</button><button id="tab-set" class="tab">設定</button></div>
+  <div class="tabs"><button id="tab-cal" class="tab active">カレンダー</button><button id="tab-set" class="tab">設定</button></div>
   <div class="bar"><button id="new" class="primary">＋ 新規メモ</button></div>
   <ul id="list"></ul>
-  <div class="foot"><button id="export">書き出し</button><button id="import-btn">読み込み</button></div>
-  <input type="file" id="import" accept="application/json" hidden>
 </aside>
 <main id="editor" class="pane">
   <div id="panel-bar" class="panel-only"><button id="panel-back" type="button">← 一覧へ</button><button id="open-wide" type="button">広い画面で開く ↗</button></div>
@@ -256,6 +254,7 @@
       <button id="tag-add" type="button">追加</button>
       <span id="tags-error" class="field-error" role="alert" hidden></span>
     </div>
+    <div id="suggest" class="colors" aria-label="本文からのタグ候補"></div>
   </div>
   <div class="title-row"><label>日付</label><button type="button" class="info" aria-expanded="false" aria-controls="info-dates" aria-label="日付の説明">!</button></div>
   <p id="info-dates" class="info-pop" role="note" hidden></p>
@@ -267,12 +266,6 @@
   <div class="seg" role="group" aria-label="重要度">
     <button id="imp-normal" type="button" aria-pressed="true">通常</button>
     <button id="imp-important" type="button" aria-pressed="false">重要</button>
-  </div>
-  <div class="title-row"><label>マーカーの色</label><button type="button" class="info" aria-expanded="false" aria-controls="info-color" aria-label="マーカーの色の説明">!</button></div>
-  <p id="info-color" class="info-pop" role="note" hidden>入力は任意です。「自動」のままなら、設定の配色に従います(自動配色では、予定の緊急度に応じた色。手動配色では、既定の色)。色を選ぶと、このメモは、いつもその色になります。色の追加・削除や配色の切り替えは、「設定」タブで行います。</p>
-  <div class="colors">
-    <button id="color-auto" type="button" aria-pressed="true">自動</button>
-    <span id="swatches" class="colors"></span>
   </div>
   <label>本文</label>
   <textarea id="body"></textarea>
@@ -293,24 +286,6 @@
     </div>
   </section>
   <section class="set-sec">
-    <div class="title-row"><h3>配色</h3><button type="button" class="info" aria-expanded="false" aria-controls="info-color-mode" aria-label="配色の説明">!</button></div>
-    <p id="info-color-mode" class="info-pop" role="note" hidden>自動配色: 色が未設定のメモを、予定の緊急度(通常 / 期限が近い / 当日)で塗り分けます。手動配色: 色が未設定のメモは、既定の色になります。メモに色を選んである場合は、どちらの設定でも、その色のままです。緊急度は、色だけでなく、文字のラベルでも示されます。</p>
-    <div class="seg" role="group" aria-label="配色の方式">
-      <button id="cm-auto" type="button" aria-pressed="true">自動配色</button><button id="cm-manual" type="button" aria-pressed="false">手動配色</button>
-    </div>
-    <h4 class="set-sub">自動配色の色</h4>
-    <div class="tier-row"><label for="tc-normal">通常</label><input type="color" id="tc-normal"></div>
-    <div class="tier-row"><label for="tc-soon" id="tc-soon-label"></label><input type="color" id="tc-soon"></div>
-    <div class="tier-row"><label for="tc-today">予定当日</label><input type="color" id="tc-today"></div>
-    <p id="tc-warn" class="field-error" role="alert" hidden></p>
-    <button id="tc-reset" type="button">自動配色の色を初期色に戻す</button>
-    <h4 class="set-sub">メモに選べる色(パレット)</h4>
-    <div id="pal-swatches" class="colors"></div>
-    <div class="tier-row"><label for="pal-add">色を追加</label><input type="color" id="pal-add" value="#d9d9d2"></div>
-    <h4 class="set-sub">メモの色をまとめて戻す</h4>
-    <button id="colors-reset-all" type="button">すべてのメモの色を「自動」に戻す</button>
-  </section>
-  <section class="set-sec">
     <div class="title-row"><h3>非表示のメモ</h3></div>
     <ul id="set-hidden"></ul>
     <p id="set-hidden-empty" class="set-empty">非表示のメモはありません。</p>
@@ -319,6 +294,12 @@
     <div class="title-row"><h3>自動で表示を控えているメモ</h3></div>
     <ul id="set-suppressed"></ul>
     <p id="set-suppressed-empty" class="set-empty">表示を控えているメモはありません。</p>
+  </section>
+  <section class="set-sec">
+    <div class="title-row"><h3>データ管理</h3></div>
+    <div class="colors"><button id="export">書き出し</button><button id="import-btn">読み込み</button><button id="restore" type="button">移行前の控えから復元</button></div>
+    <p class="set-empty">読み込みと復元は、いまのメモを削除しません(読み込みでは、同じIDのメモは置き換わります)。</p>
+    <input type="file" id="import" accept="application/json" hidden>
   </section>
   <p id="set-msg" class="field-error" role="alert" hidden></p>
 </main>

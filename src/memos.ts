@@ -1,13 +1,14 @@
-import { loadMemos, saveMemos, loadSettings, saveSettings, type Settings, loadTagGroups, saveTagGroups, loadHidden, saveHidden, sanitizeIds, sanitizeEvents, ensureMigrated, loadSuppressions, saveSuppressions, STORAGE_KEY, SETTINGS_KEY, HIDDEN_KEY, SUPPRESS_KEY, TAB_RESULTS_KEY, PANEL_KEY, HEX_COLOR } from "./storage";
+import { loadMemos, saveMemos, loadSettings, saveSettings, type Settings, loadTagGroups, saveTagGroups, loadHidden, saveHidden, sanitizeIds, sanitizeEvents, ensureMigrated, loadSuppressions, saveSuppressions, STORAGE_KEY, SETTINGS_KEY, HIDDEN_KEY, SUPPRESS_KEY, TAB_RESULTS_KEY, PANEL_KEY, BACKUP_KEY, type MarkerStyle } from "./storage";
 import { TAG_GROUPS_KEY, TagGroup, mergeGroups, sanitizeGroups, sameTag } from "./tagGroups";
 import { createTagPicker } from "./tagPicker";
+import { extractCandidates } from "./extract";
 import "./info"; // 「!」ボタンの開閉(画面全体のイベントを受ける)
 import { todayKey } from "./dates";
 import { MIN_TAG_LEN, tagLength } from "./match";
 import { RULES } from "./rules";
-import { entryLabel, helpText, markDone, memoOccursOn, nextOccurrence, normalizeDates, normalizeDoneDates, scheduleOf, soonLabel, stateText, unmarkDone } from "./schedule";
+import { entryLabel, helpText, markDone, memoOccursOn, nextOccurrence, normalizeDates, normalizeDoneDates, stateText, unmarkDone } from "./schedule";
+import { restoreFromBackup } from "./restore";
 import { migrateData } from "./migrate";
-import { ColorMode, DEFAULT_TIER_COLORS, MARKER_TEXT_COLOR, MIN_CONTRAST, MarkerStyle, TierColors, contrastRatio, markerColor } from "./colors";
 import { labelsFor, type Matched } from "./candidates";
 import { snippet } from "./text";
 import type { Memo } from "./types";
@@ -31,8 +32,6 @@ const impImportant = el<HTMLButtonElement>("imp-important");
 const importI = el<HTMLInputElement>("import");
 const dateYearly = el<HTMLInputElement>("date-yearly");
 const dateAddBox = el("date-add");
-const swatchesEl = el("swatches");
-const colorAutoBtn = el<HTMLButtonElement>("color-auto");
 const tabSet = el("tab-set");
 const setPane = el("settings");
 const setMsg = el("set-msg");
@@ -40,17 +39,12 @@ const dateChips = el("date-chips");
 const addDateI = el<HTMLInputElement>("add-date");
 const editorPane = el("editor");
 const calPane = el("calendar");
-const tabMemo = el("tab-memo");
 const tabCal = el("tab-cal");
 const calLabel = el("cal-label");
 const calGrid = el("cal-grid");
 const dayPanel = el("day-panel");
 
 let memos: Memo[] = [];
-let palette: string[] = [];
-/** 自動配色(色が未設定のメモを、予定の緊急度で塗り分ける)か、手動配色か。設定タブで切り替える */
-let colorMode: ColorMode = "auto";
-let tierColors: TierColors = { ...DEFAULT_TIER_COLORS };
 let markerStyle: MarkerStyle = "normal";
 let tagGroups: TagGroup[] = [];
 /** ユーザーが非表示にしたメモのID(自動の再表示抑制とは別の状態。再表示するまで有効) */
@@ -62,8 +56,6 @@ let tabMatched: Matched[] = [];
 /** いま開いているメモの重要度(未設定なら通常)。表示の優先順位にだけ使う */
 let currentImportance: "important" | undefined;
 let currentId: string | null = null;
-/** いま開いているメモの、手動で選んだ色。未設定(自動)なら undefined */
-let currentColor: string | undefined;
 let currentDates: string[] = [];
 /** いま開いているメモの、完了した発生日("YYYY-MM-DD")。判定は schedule.ts */
 let currentDoneDates: string[] = [];
@@ -145,6 +137,7 @@ const picker = createTagPicker(el("tag-picker"), {
     scheduleAutosave();
     clearStatus();
     renderTagsFold();
+    renderSuggest();
     if (!tagsErrorEl.hidden) validateTags(); // 無効なタグの選択を外したら、警告もすぐ消す
   },
 });
@@ -188,9 +181,6 @@ function setTagsFolded(folded: boolean, remember = true) {
 tagsToggle.onclick = () => setTagsFolded(!tagsFolded);
 renderTagsFold();
 
-const validColor = (c: unknown): c is string => typeof c === "string" && HEX_COLOR.test(c);
-/** 一覧・カレンダーの点の色。色が保存されていればその色、未設定なら、設定(自動配色なら予定の緊急度)に従う */
-const dotColor = (m: Memo) => markerColor(m, scheduleOf(m, new Date()).tier, colorMode, tierColors, palette[0]);
 /** その日("YYYY-MM-DD")に当たるメモ(単発の日付はその日、毎年の日付は毎年その月日)。判定は schedule.ts */
 const memosOnDate = (ymd: string) => memos.filter((m) => memoOccursOn(m, ymd));
 
@@ -199,17 +189,15 @@ function setMode(m: "memo" | "cal" | "set") {
   editorPane.hidden = m !== "memo";
   calPane.hidden = m !== "cal";
   setPane.hidden = m !== "set";
-  tabMemo.classList.toggle("active", m === "memo");
   tabCal.classList.toggle("active", m === "cal");
   tabSet.classList.toggle("active", m === "set");
   if (m === "cal") renderCalendar();
   if (m === "set") renderSettings();
 }
 
-function dotFor(m: Memo) {
+function dotFor() {
   const dot = document.createElement("span");
   dot.className = "dot";
-  dot.style.background = dotColor(m);
   return dot;
 }
 
@@ -223,7 +211,7 @@ function renderList() {
       const t = document.createElement("span");
       t.className = "t";
       t.textContent = m.title || "(無題)";
-      li.append(dotFor(m), t);
+      li.append(dotFor(), t);
       const badges = document.createElement("span");
       badges.className = "badges";
       for (const [on, text] of [[hidden.has(m.id), "非表示"], [isSuppressed(m.id), "抑制中"], [m.importance === "important", "重要"]] as const) {
@@ -239,26 +227,6 @@ function renderList() {
         select(m.id);
       };
       return li;
-    }),
-  );
-}
-
-function renderSwatches() {
-  colorAutoBtn.setAttribute("aria-pressed", String(currentColor === undefined));
-  const colors = currentColor && !palette.includes(currentColor) ? [...palette, currentColor] : palette;
-  swatchesEl.replaceChildren(
-    ...colors.map((c) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "swatch" + (c === currentColor ? " active" : "");
-      b.style.background = c;
-      b.title = c;
-      b.onclick = () => {
-        currentColor = c;
-        renderSwatches();
-        scheduleAutosave();
-      };
-      return b;
     }),
   );
 }
@@ -326,7 +294,6 @@ function select(id: string | null) {
   tagsI.value = "";
   validateTagsReset();
   bodyI.value = m?.body ?? "";
-  currentColor = validColor(m?.color) ? m.color : undefined; // 色が保存されていないメモは「自動」
   currentDates = [...(m?.dates ?? [])];
   currentDoneDates = [...(m?.doneDates ?? [])];
   delBtn.disabled = !m;
@@ -339,8 +306,9 @@ function select(id: string | null) {
   if (PANEL) renderPanelList();
   renderTagsFold();
   renderList();
-  renderSwatches();
   renderDates();
+  base = m ? viewOf(m) : null;
+  renderSuggest();
 }
 
 /** その日(単発の日付 "YYYY-MM-DD")のメモを作る */
@@ -372,7 +340,7 @@ function renderCalendar() {
     num.textContent = String(d);
     const dots = document.createElement("span");
     dots.className = "dots";
-    memosOnDate(`${calYear}-${key}`).slice(0, 4).forEach((m) => dots.append(dotFor(m)));
+    memosOnDate(`${calYear}-${key}`).slice(0, 4).forEach((m) => dots.append(dotFor()));
     b.append(num, dots);
     b.onclick = () => {
       selectedKey = key;
@@ -399,7 +367,7 @@ function renderDayPanel() {
         const t = document.createElement("span");
         t.className = "t";
         t.textContent = m.title || "(無題)";
-        li.append(dotFor(m), t);
+        li.append(dotFor(), t);
         li.onclick = () => {
           setMode("memo");
           select(m.id);
@@ -442,7 +410,6 @@ el("today").onclick = () => {
   selectedYear = d.getFullYear();
   renderCalendar();
 };
-tabMemo.onclick = () => setMode("memo");
 tabCal.onclick = () => setMode("cal");
 
 // ---------- 編集 ----------
@@ -482,10 +449,68 @@ function scheduleAutosave() {
 }
 
 /** メモの完了・重要度・色を、画面で選んでいる内容に合わせる(未設定なら、フィールドごと持たない。eventId などの旧フィールドは、そのまま残る) */
-const withFields = (m: Memo, f: { doneDates?: string[]; importance?: "important"; color?: string }): Memo => {
-  const { doneDates: _d, importance: _i, color: _c, ...rest } = m;
-  return { ...rest, ...(f.doneDates?.length ? { doneDates: f.doneDates } : {}), ...(f.importance ? { importance: f.importance } : {}), ...(f.color ? { color: f.color } : {}) };
+const withFields = (m: Memo, f: { doneDates?: string[]; importance?: "important" }): Memo => {
+  const { doneDates: _d, importance: _i, ...rest } = m;
+  return { ...rest, ...(f.doneDates?.length ? { doneDates: f.doneDates } : {}), ...(f.importance ? { importance: f.importance } : {}) };
 };
+
+// ---------- 別画面との競合 ----------
+type View = Record<"title" | "body" | "tags" | "dates" | "doneDates" | "importance", unknown>;
+/** この画面が最後に読み込んだ(または保存した)内容。利用者が変えたかは、これと比べる */
+let base: View | null = null;
+const viewOf = (m: Memo): View => ({ title: m.title, body: m.body, tags: m.tags, dates: m.dates ?? [], doneDates: m.doneDates ?? [], importance: m.importance });
+const editorView = (): View => ({ title: titleI.value.trim(), body: bodyI.value, tags: picker.getSelected(), dates: currentDates, doneDates: currentDoneDates, importance: currentImportance });
+const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** 別の画面の変更を取り込む。同じ項目を両方で変えていたら、こちらの内容は別のメモ(写し)として残す */
+function syncEditor() {
+  const stored = memos.find((m) => m.id === currentId);
+  if (!stored || !base) return;
+  const theirs = viewOf(stored);
+  const mine = editorView();
+  const changed = (Object.keys(theirs) as (keyof View)[]).filter((k) => !eq(theirs[k], base![k]));
+  if (changed.some((k) => !eq(mine[k], base![k]) && !eq(mine[k], theirs[k]))) {
+    currentId = crypto.randomUUID();
+    pendingNew.add(currentId);
+    base = null;
+    titleI.value += "(競合の写し)";
+    say("別の画面でも変更されたため、この画面の内容は写しとして保存します", true);
+    scheduleAutosave();
+    return;
+  }
+  for (const k of changed) {
+    if (!eq(mine[k], base[k])) continue;
+    if (k === "title") titleI.value = stored.title;
+    else if (k === "body") bodyI.value = stored.body;
+    else if (k === "tags") picker.setSelected(stored.tags);
+    else if (k === "dates") currentDates = [...(stored.dates ?? [])];
+    else if (k === "doneDates") currentDoneDates = [...(stored.doneDates ?? [])];
+    else currentImportance = stored.importance;
+  }
+  base = theirs;
+  if (changed.length) {
+    renderDates();
+    renderImportance();
+    renderSuggest();
+  }
+}
+
+// ---------- 本文からのタグ候補(押すまで確定しない) ----------
+function renderSuggest() {
+  const box = el("suggest");
+  const r = extractCandidates(bodyI.value);
+  if (r.tooLong) return box.replaceChildren("文章が長いため、自動タグ候補を生成できません。");
+  const has = picker.getSelected();
+  box.replaceChildren(
+    ...r.candidates.filter((w) => !has.some((t) => sameTag(t, w))).map((w) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = "+ " + w;
+      b.onclick = () => picker.addSelected([w]);
+      return b;
+    }),
+  );
+}
 
 /** いまの入力が、保存済みの内容と違えば、保存するメモを返す。違わない・保存してはいけないときは null */
 function draftIfDirty(): Memo | null {
@@ -495,15 +520,15 @@ function draftIfDirty(): Memo | null {
   const body = bodyI.value;
   const stored = currentId ? memos.find((m) => m.id === currentId) : undefined;
   if (currentId && !stored && !pendingNew.has(currentId)) return null; // 削除されたメモを、よみがえらせない
+  if (stored && base && eq(editorView(), base)) return null; // この画面で何も変えていなければ、書き戻さない
   if (stored) {
     const same =
-      JSON.stringify(stored.doneDates ?? []) === JSON.stringify(currentDoneDates) && stored.importance === currentImportance && stored.title === title && stored.body === body && JSON.stringify(stored.tags) === JSON.stringify(tags) &&
-      (validColor(stored.color) ? stored.color : undefined) === currentColor && JSON.stringify(stored.dates ?? []) === JSON.stringify(currentDates);
+      JSON.stringify(stored.doneDates ?? []) === JSON.stringify(currentDoneDates) && stored.importance === currentImportance && stored.title === title && stored.body === body && JSON.stringify(stored.tags) === JSON.stringify(tags) && JSON.stringify(stored.dates ?? []) === JSON.stringify(currentDates);
     if (same) return null;
   } else if (!currentId && !title && !body && !tags.length && !currentDates.length) {
     return null; // 何も入力していない空の画面では、メモを作らない
   }
-  return withFields({ ...stored, id: currentId ?? crypto.randomUUID(), title, body, tags, updatedAt: Date.now(), dates: [...currentDates] }, { doneDates: currentDoneDates, importance: currentImportance, color: currentColor });
+  return withFields({ ...stored, id: currentId ?? crypto.randomUUID(), title, body, tags, updatedAt: Date.now(), dates: [...currentDates] }, { doneDates: currentDoneDates, importance: currentImportance });
 }
 
 /** 編集中の内容を、いま自動保存する。メモが選ばれていない画面で入力したときは、新しいメモとして作る */
@@ -519,6 +544,7 @@ async function autosaveNow(): Promise<void> {
     document.body.classList.remove("panel-empty");
     if (!PANEL) history.replaceState(null, "", "#" + encodeURIComponent(draft.id));
   }
+  base = viewOf(draft);
   const ok = await saveMemo(draft, "自動保存しました");
   pendingNew.delete(draft.id);
   if (ok) {
@@ -751,6 +777,7 @@ titleI.addEventListener("input", () => {
 });
 bodyI.addEventListener("input", () => {
   clearStatus();
+  renderSuggest();
   scheduleAutosave();
 });
 // 入力欄を離れたときに確かめる
@@ -787,7 +814,7 @@ el("save").onclick = async () => {
       updatedAt: Date.now(),
       dates: currentDates,
     },
-    { doneDates: currentDoneDates, importance: currentImportance, color: currentColor },
+    { doneDates: currentDoneDates, importance: currentImportance },
   );
   window.clearTimeout(autosaveTimer);
   if (await saveMemo(memo)) {
@@ -804,15 +831,8 @@ delBtn.onclick = async () => {
   if (await enqueue(() => persist(memos.filter((m) => m.id !== id)))) {
     if (hidden.has(id)) await setHiddenIds([...hidden].filter((x) => x !== id)); // 消したメモのIDは、非表示の一覧にも残さない
     select(null);
+    if (!PANEL) setMode("cal");
   }
-};
-
-// 色: 「自動」を選ぶと、このメモは、設定の配色に従う(色を保存しない)。色を選ぶと、そのメモは、いつもその色
-colorAutoBtn.onclick = () => {
-  if (currentColor === undefined) return;
-  currentColor = undefined;
-  renderSwatches();
-  scheduleAutosave();
 };
 
 // ---------- 設定 ----------
@@ -823,11 +843,7 @@ const setNote = (msg: string) => {
 
 /** 設定を反映する(保存した内容、または別の画面での変更) */
 function applySettings(st: Settings) {
-  palette = st.palette;
-  colorMode = st.colorMode;
-  tierColors = st.tierColors;
   markerStyle = st.markerStyle;
-  renderSwatches();
   renderList();
   if (mode === "cal") renderCalendar();
   if (mode === "set") renderSettings();
@@ -842,46 +858,13 @@ async function persistSettings(patch: Partial<Settings>): Promise<boolean> {
     return false;
   }
   setNote("");
-  applySettings({ palette, colorMode, tierColors, markerStyle, ...patch });
+  applySettings({ markerStyle, ...patch });
   return true;
 }
 
 const press = (id: string, on: boolean) => el(id).setAttribute("aria-pressed", String(on));
-const tierInputs: [keyof TierColors, string, string][] = [["normal", "tc-normal", "通常"], ["soon", "tc-soon", "期限が近い"], ["today", "tc-today", "予定当日"]];
-
 function renderSettings() {
   for (const s of ["normal", "subtle", "off"] as const) press("mk-" + s, markerStyle === s);
-  press("cm-auto", colorMode === "auto");
-  press("cm-manual", colorMode === "manual");
-  const low: string[] = [];
-  for (const [k, id, label] of tierInputs) {
-    el<HTMLInputElement>(id).value = tierColors[k];
-    const ratio = contrastRatio(tierColors[k], MARKER_TEXT_COLOR);
-    if (ratio < MIN_CONTRAST) low.push(`『${label}』の色は、文字との差が小さく(コントラスト比 ${ratio.toFixed(1)})、読みにくくなります`);
-  }
-  const warn = el("tc-warn");
-  warn.textContent = low.join("。");
-  warn.hidden = !low.length;
-  // パレット
-  el("pal-swatches").replaceChildren(
-    ...palette.map((c) => {
-      const item = document.createElement("span");
-      item.className = "pal-item";
-      const sw = document.createElement("span");
-      sw.className = "swatch";
-      sw.style.background = c;
-      sw.title = c;
-      const del = document.createElement("button");
-      del.type = "button";
-      del.className = "mini";
-      del.textContent = "×";
-      del.setAttribute("aria-label", `色 ${c} をパレットから削除`);
-      del.disabled = palette.length <= 1; // 最後の1色は残す
-      del.onclick = () => void persistSettings({ palette: palette.filter((x) => x !== c) });
-      item.append(sw, del);
-      return item;
-    }),
-  );
   // 非表示のメモ・自動で表示を控えているメモ(確認と、解除)
   const rows = (ul: HTMLElement, empty: HTMLElement, entries: { m: Memo; extra: string; label: string; act: () => void }[]) => {
     empty.hidden = entries.length > 0;
@@ -895,7 +878,7 @@ function renderSettings() {
         b.type = "button";
         b.textContent = label;
         b.onclick = act;
-        li.append(dotFor(m), t, b);
+        li.append(dotFor(), t, b);
         return li;
       }),
     );
@@ -921,38 +904,7 @@ function renderSettings() {
 
 tabSet.onclick = () => setMode("set");
 el("info-dates").textContent = helpText(); // 日付の説明は、設定の数値から作る(仕様を変えても、説明がずれない)
-el("tc-soon-label").textContent = soonLabel();
 for (const s of ["normal", "subtle", "off"] as const) el("mk-" + s).onclick = () => void persistSettings({ markerStyle: s });
-el("cm-auto").onclick = () => void persistSettings({ colorMode: "auto" });
-el("cm-manual").onclick = () => void persistSettings({ colorMode: "manual" });
-for (const [k, id] of tierInputs) el<HTMLInputElement>(id).onchange = () => void persistSettings({ tierColors: { ...tierColors, [k]: el<HTMLInputElement>(id).value.toLowerCase() } });
-el("tc-reset").onclick = () => void persistSettings({ tierColors: { ...DEFAULT_TIER_COLORS } });
-el<HTMLInputElement>("pal-add").onchange = () => {
-  const c = el<HTMLInputElement>("pal-add").value.toLowerCase();
-  if (!palette.includes(c)) void persistSettings({ palette: [...palette, c] });
-};
-/** すべてのメモの、手動で選んだ色を外す(「自動」に戻す)。ユーザーが明示的に押したときだけ。メモの内容・更新時刻には触れない */
-el("colors-reset-all").onclick = async () => {
-  const n = memos.filter((m) => m.color !== undefined).length;
-  if (!n) return setNote("色を選んであるメモはありません");
-  if (!window.confirm(`色を選んである${n}件のメモの色を、すべて「自動」に戻します。メモの内容は変わりません。`)) return;
-  const ok = await enqueue(() =>
-    persist(
-      memos.map((m) => {
-        const { color: _c, ...rest } = m;
-        return rest;
-      }),
-      "メモの色を自動に戻しました",
-    ),
-  );
-  if (!ok) return;
-  currentColor = undefined;
-  renderSwatches();
-  renderList();
-  if (mode === "set") renderSettings();
-  setNote(`${n}件のメモの色を、自動に戻しました`);
-};
-
 el("export").onclick = () => {
   const url = URL.createObjectURL(new Blob([JSON.stringify({ version: 4, memos, tagGroups, hiddenMemos: [...hidden] }, null, 2)], { type: "application/json" }));
   const a = document.createElement("a");
@@ -960,6 +912,20 @@ el("export").onclick = () => {
   a.download = `memos-${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
   URL.revokeObjectURL(url);
+};
+
+el("restore").onclick = async () => {
+  const backup = (await chrome.storage.local.get(BACKUP_KEY))[BACKUP_KEY];
+  if (!backup) return setNote("移行前の控えはありません");
+  let added = 0;
+  const ok = await enqueue(async () => {
+    const r = restoreFromBackup(memos, backup);
+    added = r.added;
+    return added ? persist(r.memos) : true;
+  });
+  if (!ok) return;
+  renderList();
+  setNote(added ? `${added}件を復元しました` : "復元するメモはありません");
 };
 
 el("import-btn").onclick = () => importI.click();
@@ -983,7 +949,7 @@ importI.onchange = async () => {
         body: r.body,
         tags: r.tags,
         updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : Date.now(),
-        color: validColor(r.color) ? r.color : undefined,
+        ...(typeof r.color === "string" ? { color: r.color } : {}), // 旧い色は使わないが、消さない
         dates: normalizeDates(r.dates),
         ...(typeof r.eventId === "string" && r.eventId ? { eventId: r.eventId } : {}),
         ...(r.importance === "important" ? { importance: "important" as const } : {}),
@@ -1029,6 +995,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes[STORAGE_KEY]) {
     void loadMemos().then((m) => {
       memos = m;
+      syncEditor();
       renderList();
       renderPanelList();
       picker.render();
@@ -1060,7 +1027,10 @@ if (!PANEL) window.addEventListener("hashchange", selectFromHash);
   hidden = new Set(await loadHidden());
   suppressions = await loadSuppressions();
   if (PANEL) await selectFromPanel();
-  else selectFromHash();
+  else {
+    selectFromHash();
+    if (!currentId) setMode("cal"); // 起動時はカレンダー(メモを指定して開いたときは、そのメモ)
+  }
   if (PANEL) await refreshPanelList();
 })();
 if (PANEL) chrome.tabs.onActivated?.addListener(() => void refreshPanelList()); // 別のタブに移ったら、そのタブの関連メモを出す

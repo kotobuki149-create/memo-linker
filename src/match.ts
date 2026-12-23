@@ -1,6 +1,11 @@
 import type { Memo } from "./types";
 import { findDates } from "./dates";
 
+const WORD = /[\p{Script=Latin}\p{Nd}]/u;
+/** 英数字の端は、前後が英数字でないときだけ一致(art は start に反応しない)。日本語は部分一致のまま */
+export const atBoundary = (hay: string, i: number, end: number): boolean =>
+  !(WORD.test(hay[i]) && WORD.test(hay[i - 1] ?? "")) && !(WORD.test(hay[end - 1]) && WORD.test(hay[end] ?? ""));
+
 /** 英字の大文字小文字を区別するか(false = 区別しない) */
 export const CASE_SENSITIVE = false;
 /** これより短いタグは無効(1文字のタグでページ全体が色付きになるのを防ぐ) */
@@ -74,6 +79,10 @@ export function findRanges(
     let used = counts?.get(e.tag) ?? 0;
     let i = hay.indexOf(e.tag);
     while (i !== -1 && used < MAX_PER_TAG) {
+      if (!atBoundary(hay, i, i + e.tag.length)) {
+        i = hay.indexOf(e.tag, i + 1);
+        continue;
+      }
       found.push({ start: i, end: i + e.tag.length, memoIds: e.memoIds, tags: [e.tag] });
       used++;
       i = hay.indexOf(e.tag, i + 1);

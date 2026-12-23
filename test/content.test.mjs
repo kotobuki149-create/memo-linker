@@ -117,49 +117,14 @@ test("R3: 同じタグは1ページ2箇所で打ち切る(複数の段落をま�
 });
 
 // ---- R4: 重なったときの色は、最後に更新したメモの色 ----
-test("R4: 複数メモが重なる箇所は、最後に更新したメモの色になる", async () => {
-  const list = [
-    { id: "old", title: "古い", body: "", tags: ["abc", "zzz", "yyy"], updatedAt: 1, color: "#ff0000" },
-    { id: "new", title: "新しい", body: "", tags: ["bcd", "www", "vvv"], updatedAt: 9, color: "#00ff00" },
-    { id: "mid", title: "中間", body: "", tags: ["xyz", "uuu", "ttt"], updatedAt: 5, color: "#0000ff" },
-  ];
-  const { doc } = await setup("<p>abcd zzz yyy www vvv</p>", list);
-  const hl = [...doc.querySelectorAll(".memo-linker-hl")];
-  assert.deepEqual(hl.map((e) => e.textContent), ["abcd", "zzz", "yyy", "www", "vvv"], "abc と bcd は重なるので1つにまとまる");
-  assert.equal(hl[0].style.getPropertyValue("--ml-c"), "#00ff00");
-});
-test("R4: 更新時刻が同じなら、先に並んだメモの色になる", async () => {
-  const list = [
-    { id: "a", title: "A", body: "", tags: ["abc", "zzz", "yyy"], updatedAt: 3, color: "#ff0000" },
-    { id: "b", title: "B", body: "", tags: ["bcd", "www", "vvv"], updatedAt: 3, color: "#00ff00" },
-  ];
-  const { doc } = await setup("<p>abcd zzz yyy www vvv</p>", list);
-  assert.equal(doc.querySelector(".memo-linker-hl").style.getPropertyValue("--ml-c"), "#ff0000");
-});
 
 // ---- C2: タブが表示状態に戻ったとき、日付が変わっていれば「今日」の強調を付け直す ----
 const dateMemos = [
   { id: "d1", title: "7日", body: "", tags: [], updatedAt: 1, dates: ["12-07"] },
   { id: "d2", title: "8日", body: "", tags: [], updatedAt: 2, dates: ["12-08"] },
 ];
-const todayTexts = (doc) => [...doc.querySelectorAll(".memo-linker-today")].map((e) => e.textContent);
 const tick = () => new Promise((r) => setTimeout(r, 60));
 
-test("C2: 日付をまたいだあとタブに戻ると、強調する日付が切り替わる", async () => {
-  const { dom, doc } = await setup("<p>12月7日と12月8日</p>", dateMemos, new Date(2026, 11, 7, 23, 50).getTime());
-  assert.deepEqual(todayTexts(doc), ["12月7日"]);
-  dom.window.__now = new Date(2026, 11, 8, 8, 0).getTime();
-  doc.dispatchEvent(new dom.window.Event("visibilitychange"));
-  await tick();
-  assert.deepEqual(todayTexts(doc), ["12月8日"]);
-});
-test("C2: 日付が変わっていなければ、作り直さない(ハイライトのspanがそのまま残る)", async () => {
-  const { dom, doc } = await setup("<p>12月7日</p>", dateMemos, new Date(2026, 11, 7, 10, 0).getTime());
-  const before = doc.querySelector(".memo-linker-hl");
-  doc.dispatchEvent(new dom.window.Event("visibilitychange"));
-  await tick();
-  assert.equal(doc.querySelector(".memo-linker-hl"), before);
-});
 
 // ---- ホバーの吹き出しに、メモの内容(2行・50文字ぐらい)も出す ----
 const hover = async (dom, el) => {
@@ -394,10 +359,10 @@ test("P3: 非表示のメモは、順位にも3件の枠にも入らない(次�
   const { doc } = await run(html, list, { hiddenMemos: ["xx"] });
   assert.deepEqual(markerMemoIds(doc), ["yy", "z2", "z3"]);
 });
-test("P4: 日付のマーカーは、上位3件に絞らない(これまでどおり、日付が一致すれば表示)", async () => {
+test("P4: 日付の一致も、上位3件に絞る", async () => {
   const list = ["a", "b", "c", "d", "e"].map((id) => mk(id, [], { dates: ["12-07"] }));
   const { doc } = await run("<p>12月7日の予定</p>", list);
-  assert.deepEqual(idsOf(doc, "12月7日"), ["a,b,c,d,e"]);
+  assert.deepEqual(idsOf(doc, "12月7日"), ["a,b,c"]);
 });
 test("P5: 吹き出しに、緊急度と重要度を文字のラベルで出す(色だけで伝えない)", async () => {
   const list = [mk("xx", ["xx1", "xx2"], { dates: ["2026-12-16"], importance: "important" }), mk("yy", trio("yy"))];
@@ -469,44 +434,8 @@ test("N2: 関連メモがないページでも、空の結果を送る(バッジ
 });
 
 // ---- 色(自動配色・手動配色)とマーカーの表示(通常 / 控えめ / 非表示) ----
-const colorOfMark = (doc, text) => [...doc.querySelectorAll(".memo-linker-hl")].find((e) => e.textContent === text).style.getPropertyValue("--ml-c");
 const hlHtml = "<p>Haskell, Monad, Functor</p>";
 
-test("C1: 自動配色: 色が未設定のメモは、日付の緊急度の色(当日・3日以内・通常)になる", async () => {
-  const at = (id, date) => mk(id, ["aa1", "aa2"], { dates: [date] });
-  const today = await run("<p>aa1</p>", [at("t", "2026-12-16")]);
-  assert.equal(colorOfMark(today.doc, "aa1"), "#ff8a80");
-  const soon = await run("<p>aa1 aa2</p>", [at("s", "2026-12-18")]);
-  assert.equal(colorOfMark(soon.doc, "aa1"), "#ffb74d");
-  const normal = await run(hlHtml, [mk("n", TRI)]);
-  assert.equal(colorOfMark(normal.doc, "Haskell"), "#fff176", "日付なしは、従来の黄");
-});
-test("C2: 手動で選んだ色(既存メモの色を含む)は、自動配色でも、予定が当日でも、変わらない", async () => {
-  const kept = mk("k", ["aa1", "aa2"], { dates: ["2026-12-16"], color: "#00ff00" });
-  const { doc } = await run("<p>aa1</p>", [kept]);
-  assert.equal(colorOfMark(doc, "aa1"), "#00ff00");
-});
-test("C3: 手動配色: 色が未設定のメモは、緊急度に関係なく、既定の色(パレットの先頭)になる", async () => {
-  const linked = mk("t", ["aa1", "aa2"], { dates: ["2026-12-16"] });
-  const { doc } = await run("<p>aa1</p>", [linked], { settings: { colorMode: "manual", palette: ["#aabbcc", "#ddeeff"] } });
-  assert.equal(colorOfMark(doc, "aa1"), "#aabbcc");
-});
-test("C4: 自動配色の色は、設定で変えられる。設定を変えると、すぐ反映される", async () => {
-  const linked = mk("t", ["aa1", "aa2"], { dates: ["2026-12-16"] });
-  const c = await run("<p>aa1</p>", [linked], { settings: { tierColors: { today: "#123456" } } });
-  assert.equal(colorOfMark(c.doc, "aa1"), "#123456");
-  c.store.settings = { colorMode: "manual" };
-  c.fireChanged({ settings: {} });
-  await settle(200);
-  assert.equal(colorOfMark(c.doc, "aa1"), "#fff176");
-});
-test("C5: 完了した日付・過ぎた日付のメモは、緊急度の色にならない(通常の色)", async () => {
-  const withDates = (v) => mk("t", ["aa1", "aa2", "aa3"], v);
-  const done = await run("<p>aa1 aa2 aa3</p>", [withDates({ dates: ["2026-12-16"], doneDates: ["2026-12-16"] })]);
-  assert.equal(colorOfMark(done.doc, "aa1"), "#fff176");
-  const past = await run("<p>aa1 aa2 aa3</p>", [withDates({ dates: ["2026-12-15"] })]);
-  assert.equal(colorOfMark(past.doc, "aa1"), "#fff176");
-});
 
 test("MK1: 控えめ: マーカーは同じ位置に付くが、ページに「控えめ」の印が付く(見た目は content.css)。日付のマーカーには、タグの印を付けない", async () => {
   const d = mk("d", ["Haskell", "Monad", "Functor"], { dates: ["12-07"] });
@@ -534,4 +463,38 @@ test("MK3: マーカーの表示は、設定を変えると、すぐ切り替わ
   c.fireChanged({ settings: {} });
   await settle(200);
   assert.equal(marks(c.doc).length, 3);
+});
+
+test("FIX: 日付の一致も抑制される。単発の日付は別の年に反応しない", async () => {
+  const d = mk("D", [], { dates: ["2026-12-18"] });
+  assert.deepEqual(marks((await run("<p>12月18日</p>", [d], { suppressions: { D: NOW_FIXED + HOUR } })).doc), []);
+  assert.deepEqual(marks((await run("<p>2025年12月18日 / Dec 18, 2025</p>", [d])).doc), []);
+  const ok = await run("<p>2026年12月18日</p>", [d]);
+  assert.equal(marks(ok.doc).length, 1);
+  assert.equal(ok.results.at(-1).matched[0].memoId, "D");
+});
+test("FIX: マーカーを外すと、元のテキストノードが戻る", async () => {
+  const c = await run("<p>Haskell, Monad, Functor</p>", [mk("A", TRI)]);
+  c.store.settings = { markerStyle: "off" };
+  c.doc.querySelector("p").dataset.x = "1";
+  const spans = c.doc.querySelectorAll(".memo-linker-hl").length;
+  c.fireChanged({ settings: {} });
+  await settle(200);
+  assert.equal(spans, 3);
+  assert.equal(c.doc.querySelector("p").childNodes.length, 1);
+});
+
+test("C2: 日付が変わってタブに戻ると、再評価する", async () => {
+  const d = [{ id: "d", title: "d", body: "", tags: [], updatedAt: 1, dates: ["2026-12-12"] }];
+  const { dom, doc } = await setup("<p>12月12日</p>", d, new Date(2026, 11, 8, 23, 0).getTime());
+  assert.deepEqual(marks(doc), []);
+  dom.window.__now = new Date(2026, 11, 9, 8, 0).getTime();
+  doc.dispatchEvent(new dom.window.Event("visibilitychange"));
+  await settle(100);
+  assert.deepEqual(marks(doc), ["12月12日"]);
+});
+test("BOUND: 英単語の一部には反応しない。日本語の隣は反応する", async () => {
+  const m = [mk("a", ["art", "cat", "dog"])];
+  assert.deepEqual(marks((await setup("<p>start concat dogma</p>", m)).doc), []);
+  assert.deepEqual(marks((await setup("<p>Art、cat と dog入門</p>", m)).doc), ["Art", "cat", "dog"]);
 });

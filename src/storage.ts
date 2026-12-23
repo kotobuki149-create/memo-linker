@@ -1,8 +1,8 @@
 import type { CalendarEvent, Memo } from "./types";
-import { ColorMode, HEX_COLOR, MarkerStyle, TierColors, sanitizeTierColors } from "./colors";
 import { DATA_VERSION, migrateData } from "./migrate";
 
-export { HEX_COLOR };
+/** ページ上のタグのマーカーの表示: 通常 / 控えめ(下線だけ) / 非表示 */
+export type MarkerStyle = "normal" | "subtle" | "off";
 import { TAG_GROUPS_KEY, TagGroup, defaultGroups, sanitizeGroups } from "./tagGroups";
 
 export const STORAGE_KEY = "memos";
@@ -21,10 +21,6 @@ export const SUPPRESS_KEY = "suppressions";
 export const TAB_RESULTS_KEY = "tabResults";
 /** サイドパネルに出すメモ。ページ上のハイライトをクリックしたときに、背景スクリプトが書き込む(ブラウザを閉じると消える) */
 export const PANEL_KEY = "panelMemo";
-/** デフォルトのマーカー色: 黄・ピンク・黄緑 */
-export const DEFAULT_PALETTE = ["#fff176", "#ffb3d1", "#c6ef6b"];
-export const DEFAULT_COLOR = DEFAULT_PALETTE[0];
-
 export async function loadMemos(): Promise<Memo[]> {
   const r = await chrome.storage.local.get(STORAGE_KEY);
   return (r[STORAGE_KEY] as Memo[] | undefined) ?? [];
@@ -36,27 +32,14 @@ export async function saveMemos(memos: Memo[]): Promise<void> {
 
 /** 設定。保存されていない項目は、初期値になる */
 export interface Settings {
-  /** 手動で選べる色のパレット */
-  palette: string[];
-  /** 自動配色(色が未設定のメモを、予定の緊急度で塗り分ける)か、手動配色(既定の色)か */
-  colorMode: ColorMode;
-  /** 自動配色の、段階ごとの色 */
-  tierColors: TierColors;
   /** ページ上のタグのマーカーの表示 */
   markerStyle: MarkerStyle;
 }
 
-/** 保存データは信用せず、読むときに整える */
+/** 保存データは信用せず、読むときに整える(旧い色の設定は無視する。保存データからは消さない) */
 export function sanitizeSettings(raw: unknown): Settings {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const p = r.palette;
-  const palette = Array.isArray(p) && p.length > 0 && p.every((c) => typeof c === "string" && HEX_COLOR.test(c)) ? (p as string[]) : [...DEFAULT_PALETTE];
-  return {
-    palette,
-    colorMode: r.colorMode === "manual" ? "manual" : "auto",
-    tierColors: sanitizeTierColors(r.tierColors),
-    markerStyle: r.markerStyle === "subtle" || r.markerStyle === "off" ? r.markerStyle : "normal",
-  };
+  return { markerStyle: r.markerStyle === "subtle" || r.markerStyle === "off" ? r.markerStyle : "normal" };
 }
 
 export async function loadSettings(): Promise<Settings> {
@@ -70,9 +53,6 @@ export async function saveSettings(patch: Partial<Settings>): Promise<void> {
   const cur = r[SETTINGS_KEY] && typeof r[SETTINGS_KEY] === "object" ? (r[SETTINGS_KEY] as Record<string, unknown>) : {};
   await chrome.storage.local.set({ [SETTINGS_KEY]: { ...cur, ...patch } });
 }
-
-export const loadPalette = async (): Promise<string[]> => (await loadSettings()).palette;
-export const savePalette = (palette: string[]): Promise<void> => saveSettings({ palette });
 
 /** タグ候補。まだ保存されていなければ初期タグ。ユーザーが全部消した場合は空のまま */
 export async function loadTagGroups(): Promise<TagGroup[]> {

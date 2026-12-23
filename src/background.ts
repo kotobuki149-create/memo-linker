@@ -55,6 +55,8 @@ void chrome.action.setBadgeBackgroundColor({ color: "#2f6fed" }).catch(() => {})
 // ページを読み込み直す・閉じたら、そのタブの結果を消す(新しいページのコンテンツスクリプトが、改めて知らせる)
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (info.status === "loading") setTabResult(tabId, []);
+  // 再読み込みされないページ内遷移では、コンテンツスクリプトが残るので、送り直してもらう
+  if (info.status === "complete") chrome.tabs.sendMessage?.(tabId, { type: "resend" })?.catch(() => {});
 });
 chrome.tabs.onRemoved.addListener((tabId) => setTabResult(tabId, []));
 

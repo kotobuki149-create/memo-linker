@@ -56,6 +56,8 @@ async function setup(seed = {}, hash = "", opts = {}) {
   await new Promise((r) => setTimeout(r, 50));
   const doc = dom.window.document;
   const $ = (id) => doc.getElementById(id);
+  // 起動時はカレンダーなので、入力やフォーカスを確かめるテストは、編集画面を開いた状態にする
+  if (!opts.start && !opts.panel && !hash) ($("editor").hidden = false), ($("calendar").hidden = true);
   const type = (el, value, ev = "input") => {
     el.value = value;
     el.dispatchEvent(new dom.window.Event(ev, { bubbles: true }));
@@ -902,9 +904,6 @@ test("A3: タグの付け外し・日付・色の変更も、自動で保存さ�
   chipEl(ctx, "旅行").click();
   await wait(AUTOSAVE_WAIT);
   assert.deepEqual(ctx.store.memos[0].tags, ["旅行"]);
-  ctx.doc.querySelector("#swatches .swatch:nth-child(2)").click();
-  await wait(AUTOSAVE_WAIT);
-  assert.equal(ctx.store.memos[0].color, "#ffb3d1");
 });
 
 test("A4: 2文字未満のタグが選ばれているあいだは、自動では保存しない", async () => {
@@ -1172,7 +1171,6 @@ test("DT6: 複数の日付を持つ古いメモは、そのまま全部表示し
 test("DT7: 日付の説明文と、設定の見出しは、schedule.ts の設定から作られる(数字が画面に固定されていない)", async () => {
   const ctx = await setup();
   assert.match(ctx.$("info-dates").textContent, /当日は1種類、3日以内は2種類、それ以外は通常の3種類/);
-  assert.equal(ctx.$("tc-soon-label").textContent, "期限が近い(3日以内)");
 });
 
 test("DT8: カレンダーに、日付のあるメモが出る(単発はその日、毎年は毎年その月日)。日付を選ぶと、その日のメモを開ける", async () => {
@@ -1389,54 +1387,10 @@ test("S2: 抑制中でないメモには、抑制の案内は出ない。非表�
 });
 
 // ---- 色(自動)と設定タブ(SET1〜) ----
-const swatchEls = (ctx) => [...ctx.doc.querySelectorAll("#swatches .swatch")];
 const gotoSettings = (ctx) => ctx.$("tab-set").click();
-const dotRgb = (li) => li.querySelector(".dot").style.backgroundColor;
 
-test("COL1: 新規メモは色を保存しない(自動)。色を選ぶと保存され、「自動」で外れる。色を選ばなくても使える", async () => {
-  const ctx = await setup({ memos: [memoWith([])] });
-  ctx.$("new").click();
-  await tick();
-  const created = ctx.store.memos.at(-1);
-  assert.equal("color" in created, false, "色を要求しない");
-  assert.equal(ctx.$("color-auto").getAttribute("aria-pressed"), "true");
-  swatchEls(ctx)[1].click();
-  await wait(AUTOSAVE_WAIT);
-  assert.equal(ctx.store.memos.at(-1).color, "#ffb3d1");
-  assert.equal(ctx.$("color-auto").getAttribute("aria-pressed"), "false");
-  ctx.$("color-auto").click();
-  await wait(AUTOSAVE_WAIT);
-  assert.equal("color" in ctx.store.memos.at(-1), false);
-});
 
-test("COL2: 既存メモの色は、勝手に変わらない(開いて保存しても、そのまま)。色のないメモを保存しても、色は付かない", async () => {
-  const ctx = await setup({ memos: [memoWith([], { color: "#c6ef6b" }), memoWith([], { id: "m2", title: "色なし" })] }, "#m1");
-  assert.equal(ctx.$("color-auto").getAttribute("aria-pressed"), "false");
-  assert.ok(swatchEls(ctx)[2].classList.contains("active"));
-  ctx.type(ctx.$("title"), "直した");
-  await ctx.save();
-  assert.equal(ctx.store.memos.find((m) => m.id === "m1").color, "#c6ef6b");
-  [...ctx.doc.querySelectorAll("#list li")].find((li) => li.textContent.includes("色なし")).click();
-  await tick();
-  ctx.type(ctx.$("title"), "色なしを直した");
-  await ctx.save();
-  assert.equal("color" in ctx.store.memos.find((m) => m.id === "m2"), false);
-});
 
-test("COL3: 一覧の点の色は、色が保存されていればその色、未設定なら、自動配色では日付の緊急度の色", async () => {
-  const day = (n) => {
-    const d = new Date();
-    d.setDate(d.getDate() + n);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  };
-  const ctx = await setup({
-    memos: [memoWith([], { id: "a", title: "A" }), memoWith([], { id: "b", title: "B", dates: [day(0)] }), memoWith([], { id: "c", title: "C", dates: [day(0)], color: "#00ff00" })],
-  });
-  const dot = (t) => dotRgb([...ctx.doc.querySelectorAll("#list li")].find((li) => li.textContent.includes(t)));
-  assert.equal(dot("A"), "rgb(255, 241, 118)", "日付なし: 通常の黄");
-  assert.equal(dot("B"), "rgb(255, 138, 128)", "日付が当日: 当日の色");
-  assert.equal(dot("C"), "rgb(0, 255, 0)", "保存された色が優先");
-});
 
 test("SET1: 設定タブが開く。マーカーの表示(通常 / 控えめ / 非表示)を切り替えると保存され、ほかの設定は消えない(初期は通常)", async () => {
   const ctx = await setup({ settings: { palette: ["#aabbcc", "#ddeeff"], colorMode: "manual" } });
@@ -1455,73 +1409,9 @@ test("SET1: 設定タブが開く。マーカーの表示(通常 / 控えめ / �
   assert.equal(ctx.store.settings.markerStyle, "off");
 });
 
-test("SET2: 配色(自動 / 手動)の切り替えと、自動配色の色の変更・初期色に戻す", async () => {
-  const ctx = await setup();
-  gotoSettings(ctx);
-  assert.equal(ctx.$("cm-auto").getAttribute("aria-pressed"), "true");
-  assert.equal(ctx.$("tc-today").value, "#ff8a80");
-  ctx.$("cm-manual").click();
-  await tick();
-  assert.equal(ctx.store.settings.colorMode, "manual");
-  ctx.type(ctx.$("tc-today"), "#123456", "change");
-  await tick();
-  assert.equal(ctx.store.settings.tierColors.today, "#123456");
-  assert.equal(ctx.store.settings.tierColors.soon, "#ffb74d", "ほかの段階の色は、そのまま");
-  ctx.$("tc-reset").click();
-  await tick();
-  assert.equal(ctx.store.settings.tierColors.today, "#ff8a80");
-  assert.equal(ctx.store.settings.colorMode, "manual", "配色の方式は、変わらない");
-});
 
-test("SET3: 読みにくい色(文字とのコントラスト比が4.5未満)を選ぶと、警告を出す。直せば消える", async () => {
-  const ctx = await setup();
-  gotoSettings(ctx);
-  assert.equal(ctx.$("tc-warn").hidden, true);
-  ctx.type(ctx.$("tc-soon"), "#222222", "change");
-  await tick();
-  assert.equal(ctx.$("tc-warn").hidden, false);
-  assert.match(ctx.$("tc-warn").textContent, /期限が近い.*読みにくく/);
-  ctx.type(ctx.$("tc-soon"), "#ffb74d", "change");
-  await tick();
-  assert.equal(ctx.$("tc-warn").hidden, true);
-});
 
-test("SET4: パレットの色を、設定で追加・削除できる(最後の1色は消せない)。編集画面には、追加・削除の操作がない", async () => {
-  const ctx = await setup();
-  assert.equal(ctx.doc.querySelector("#editor #add-color, #editor #del-color"), null);
-  gotoSettings(ctx);
-  ctx.type(ctx.$("pal-add"), "#123456", "change");
-  await tick();
-  assert.deepEqual(ctx.store.settings.palette.at(-1), "#123456");
-  const dels = () => [...ctx.doc.querySelectorAll("#pal-swatches .pal-item button")];
-  assert.equal(dels().length, 4);
-  dels()[0].click();
-  await tick();
-  assert.deepEqual(ctx.store.settings.palette, ["#ffb3d1", "#c6ef6b", "#123456"]);
-  for (let i = 0; i < 2; i++) {
-    dels()[0].click();
-    await tick();
-  }
-  assert.equal(ctx.store.settings.palette.length, 1);
-  assert.equal(dels()[0].disabled, true, "最後の1色は削除できない");
-});
 
-test("SET5: 「すべてのメモの色を自動に戻す」は、確認のうえで、色だけを外す(内容・更新時刻は変えない)。「いいえ」なら何も変えない", async () => {
-  const seed = [memoWith(["旅行"], { id: "a", title: "A", color: "#c6ef6b", updatedAt: 111 }), memoWith([], { id: "b", title: "B", updatedAt: 222 })];
-  const ctx = await setup({ memos: seed });
-  gotoSettings(ctx);
-  ctx.setConfirm(false);
-  ctx.$("colors-reset-all").click();
-  await tick();
-  assert.equal(ctx.store.memos[0].color, "#c6ef6b");
-  ctx.setConfirm(true);
-  ctx.$("colors-reset-all").click();
-  await tick(60);
-  assert.equal("color" in ctx.store.memos[0], false);
-  assert.deepEqual([ctx.store.memos[0].title, ctx.store.memos[0].tags, ctx.store.memos[0].updatedAt], ["A", ["旅行"], 111]);
-  assert.equal(ctx.store.memos[1].updatedAt, 222);
-  assert.match(ctx.$("set-msg").textContent, /1件/);
-});
 
 test("SET6: 設定タブで、非表示のメモと、自動で表示を控えているメモを確認し、それぞれ再表示・解除できる(別々の操作)", async () => {
   const until = Date.now() + 20 * 60 * 1000;
@@ -1541,13 +1431,41 @@ test("SET6: 設定タブで、非表示のメモと、自動で表示を控え�
   assert.equal(ctx.$("set-hidden-empty").hidden, false);
 });
 
-test("SET7: 旧い形式の設定({ palette } だけ)でも、そのまま使える。別の画面での設定の変更も反映される", async () => {
-  const ctx = await setup({ settings: { palette: ["#aabbcc"] } });
-  assert.equal(swatchEls(ctx).length, 1);
-  gotoSettings(ctx);
-  assert.equal(ctx.$("cm-auto").getAttribute("aria-pressed"), "true");
-  ctx.store.settings = { markerStyle: "off", palette: ["#aabbcc"] };
-  ctx.fireChanged({ settings: {} }, "local");
+
+test("FIX: 別画面の更新を、古い入力で上書きしない", async () => {
+  const ctx = await setup({ memos: [memoWith([], { title: "旧" })] }, "#m1");
+  ctx.store.memos = [memoWith([], { title: "新" })];
+  ctx.fireChanged({ memos: {} }, "local");
   await tick();
-  assert.equal(ctx.$("mk-off").getAttribute("aria-pressed"), "true");
+  assert.equal(ctx.$("title").value, "新");
+  ctx.type(ctx.$("body"), "手元の本文");
+  ctx.store.memos = [memoWith([], { title: "新", body: "別画面の本文" })];
+  ctx.fireChanged({ memos: {} }, "local");
+  await wait(AUTOSAVE_WAIT);
+  assert.deepEqual(ctx.store.memos.map((m) => m.body), ["別画面の本文", "手元の本文"]);
+});
+test("TAG: 候補は押すまで確定しない", async () => {
+  const ctx = await setup();
+  ctx.type(ctx.$("body"), "解析力学を学ぶ");
+  const b = ctx.$("suggest").querySelector("button");
+  assert.equal(b.textContent, "+ 解析力学");
+  b.click();
+  await ctx.save();
+  assert.deepEqual(savedMemos(ctx)[0].tags, ["解析力学"]);
+});
+
+test("UI: 起動時はカレンダー。メモタブはない", async () => {
+  const ctx = await setup({}, "", { start: true });
+  assert.equal(ctx.$("calendar").hidden, false);
+  assert.equal(ctx.$("editor").hidden, true);
+  assert.equal(ctx.$("tab-memo"), null);
+});
+test("DATA: 控えからの復元は、いまのメモを消さず、2回実行しても増えない", async () => {
+  const ctx = await setup({ memos: [memoWith([], { title: "現在" })], backup_v1: { memos: [memoWith([], { title: "昔" }), memoWith([], { id: "gone" })], events: [] } });
+  for (let i = 0; i < 2; i++) {
+    ctx.$("restore").click();
+    await tick(60);
+  }
+  assert.deepEqual(ctx.store.memos.map((m) => m.id), ["m1", "backup-m1", "gone"]);
+  assert.equal(ctx.store.memos[0].title, "現在");
 });

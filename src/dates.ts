@@ -7,6 +7,8 @@ export interface DateHit {
   start: number;
   end: number;
   key: string;
+  /** 表記に年があるとき */
+  year?: number;
 }
 
 const DIM = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
@@ -24,7 +26,7 @@ export const todayKey = (): string => {
 // 年付きの数字表記(2026/12/27, 2026-12-27, 2026.12.27)。年が必須なので分数やスコアとは混同しない
 const P_YEAR_NUM = /(?<![\d./-])(?:19|20|21)\d{2}([/.-])(\d{1,2})\1(\d{1,2})(?!\d)/g;
 // 日本語表記(12月27日, 2026年12月27日)
-const P_JA = /(?<!\d)(?:\d{4}年\s*)?(\d{1,2})月\s*(\d{1,2})日/g;
+const P_JA = /(?<!\d)(?:(\d{4})年\s*)?(\d{1,2})月\s*(\d{1,2})日/g;
 // 英語表記(Dec 27 / December 27th / 27 Dec / 27th of December)。月名は大文字始まりのみ
 const P_EN1 = new RegExp(`(?<![A-Za-z])${MONTH}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?![\\w])`, "g");
 const P_EN2 = new RegExp(`(?<![\\w])(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH}(?![A-Za-z])`, "g");
@@ -37,13 +39,14 @@ export function findDates(text: string): DateHit[] {
   if (!/[0-9０-９]/.test(text)) return [];
   const t = normalize(text);
   const hits: DateHit[] = [];
-  const add = (m: RegExpMatchArray, month: number, day: number) => {
-    if (valid(month, day)) hits.push({ start: m.index!, end: m.index! + m[0].length, key: `${pad2(month)}-${pad2(day)}` });
+  const add = (m: RegExpMatchArray, month: number, day: number, year?: number) => {
+    if (valid(month, day)) hits.push({ start: m.index!, end: m.index! + m[0].length, key: `${pad2(month)}-${pad2(day)}`, ...(year ? { year } : {}) });
   };
-  for (const m of t.matchAll(P_YEAR_NUM)) add(m, +m[2], +m[3]);
-  for (const m of t.matchAll(P_JA)) add(m, +m[1], +m[2]);
-  for (const m of t.matchAll(P_EN1)) add(m, MONTHS[m[1].slice(0, 3)], +m[2]);
-  for (const m of t.matchAll(P_EN2)) add(m, MONTHS[m[2].slice(0, 3)], +m[1]);
+  const after = (m: RegExpMatchArray) => Number(/^,?\s*((?:19|20|21)\d{2})(?!\d)/.exec(t.slice(m.index! + m[0].length))?.[1]) || undefined;
+  for (const m of t.matchAll(P_YEAR_NUM)) add(m, +m[2], +m[3], +m[0].slice(0, 4));
+  for (const m of t.matchAll(P_JA)) add(m, +m[2], +m[3], m[1] ? +m[1] : undefined);
+  for (const m of t.matchAll(P_EN1)) add(m, MONTHS[m[1].slice(0, 3)], +m[2], after(m));
+  for (const m of t.matchAll(P_EN2)) add(m, MONTHS[m[2].slice(0, 3)], +m[1], after(m));
   if (ALLOW_BARE_SLASH) for (const m of t.matchAll(P_BARE)) add(m, +m[1], +m[2]);
   hits.sort((a, b) => a.start - b.start || b.end - a.end);
   const out: DateHit[] = [];

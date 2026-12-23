@@ -1,5 +1,5 @@
 .memo-linker-hl {
-  background-color: var(--ml-c, #fff176) !important;
+  background-color: #fff176 !important;
   background-image: none !important;
   color: #1a1a1a !important;
   cursor: pointer !important;
@@ -11,16 +11,11 @@
 .memo-linker-hl:hover {
   filter: brightness(0.9);
 }
-/* 今日の日付に一致した箇所は赤い枠で強調 */
-.memo-linker-today {
-  outline: 2px solid #e53935 !important;
-  outline-offset: 1px;
-}
 /* 設定「マーカーの表示: 控えめ」: タグのマーカーは、色を塗らず、下線だけにする(日付のマーカーは、そのまま) */
 html[data-memo-linker-marker="subtle"] .memo-linker-hl[data-ml-tag] {
   background-color: transparent !important;
   text-decoration: underline !important;
-  text-decoration-color: var(--ml-c, #fff176) !important;
+  text-decoration-color: #fff176 !important;
   text-decoration-thickness: 3px !important;
   text-underline-offset: 2px !important;
   border-radius: 0;
