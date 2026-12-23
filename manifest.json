@@ -3,10 +3,10 @@
   "name": "Memo Linker",
   "version": "0.10.0",
   "description": "メモのタグと一致する語をWebページ上でハイライトし、クリックでメモを開きます",
-  "permissions": ["storage", "alarms", "unlimitedStorage", "sidePanel"],
+  "permissions": ["storage", "unlimitedStorage", "sidePanel"],
   "side_panel": { "default_path": "panel.html" },
   "background": { "service_worker": "background.js" },
-  "action": { "default_title": "メモを開く" },
+  "action": { "default_title": "関連メモを開く" },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],

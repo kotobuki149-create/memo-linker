@@ -13,11 +13,12 @@ async function setup(seed = {}, hash = "", opts = {}) {
   // opts.panel: サイドパネル(<body class="panel">)として開く。opts.session: サイドパネルに出すメモの初期値
   const dom = new JSDOM(opts.panel ? html.replace("<body>", '<body class="panel">') : html, { runScripts: "outside-only", url: "https://example.test/memos.html" + hash });
   const listeners = [];
+  const tabListeners = [];
   const sessionStore = { ...(opts.session ?? {}) };
   const tabsCreated = [];
   const closed = [];
   const saved = [];
-  const store = { memos: [], ...seed };
+  const store = { memos: [], dataVersion: 2, ...seed }; // dataVersion: 移行ずみ(移行のテストは、別に行う)
   const messages = [];
   dom.window.chrome = {
     storage: {
@@ -35,7 +36,11 @@ async function setup(seed = {}, hash = "", opts = {}) {
       },
       onChanged: { addListener: (fn) => listeners.push(fn) },
     },
-    tabs: { create: async (o) => (tabsCreated.push(o), {}) },
+    tabs: {
+      create: async (o) => (tabsCreated.push(o), {}),
+      query: async () => [{ id: opts.tabId ?? 7 }], // サイドパネルが見ている、いまのタブ
+      onActivated: { addListener: (fn) => tabListeners.push(fn) },
+    },
     runtime: { getURL: (p) => "chrome-extension://test/" + p, sendMessage: async (m) => (messages.push(JSON.parse(JSON.stringify(m))), { ok: true, result: true }) },
   };
   const confirms = [];
@@ -46,6 +51,7 @@ async function setup(seed = {}, hash = "", opts = {}) {
   dom.window.URL.revokeObjectURL = () => {};
   dom.window.HTMLAnchorElement.prototype.click = () => {};
   dom.window.close = () => closed.push(true);
+  if (opts.hiddenPanel) Object.defineProperty(dom.window.document, "visibilityState", { get: () => "hidden" }); // パネルが見えていない(最小化など)
   dom.window.eval(code);
   await new Promise((r) => setTimeout(r, 50));
   const doc = dom.window.document;
@@ -61,7 +67,7 @@ async function setup(seed = {}, hash = "", opts = {}) {
   };
   /** 保存領域の変更を、画面に知らせる(別のタブからの変更や、背景スクリプトの書き込みを再現する) */
   const fireChanged = (changes, area) => listeners.forEach((fn) => fn(changes, area));
-  return { dom, doc, $, type, blur, save, saved, messages, store, confirms, blobs, setConfirm: (v) => (answer = v), sessionStore, fireChanged, tabsCreated, closed };
+  return { dom, doc, $, type, blur, save, saved, messages, store, confirms, blobs, setConfirm: (v) => (answer = v), sessionStore, fireChanged, tabsCreated, closed, tabListeners };
 }
 
 test("V1: 入力中(inputイベント)には警告を出さない", async () => {
@@ -233,6 +239,7 @@ test("U2: Enterでも追加できる。1文字は追加されず赤字が出る"
 test("U2: 他のメモに付いている、候補にないタグも「自分で追加したタグ」から選べる", async () => {
   const ctx = await setup({ memos: [memoWith(["ねこ"])] });
   ctx.$("new").click();
+  await tick();
   assert.ok(chipEl(ctx, "ねこ"));
   assert.equal(chipEl(ctx, "ねこ").getAttribute("aria-pressed"), "false");
 });
@@ -305,7 +312,7 @@ test("U5: 書き出しにタグ候補が含まれる", async () => {
   const ctx = await setup({ memos: [memoWith(["料理"])] });
   ctx.$("export").click();
   const out = JSON.parse(await ctx.blobs.at(-1).text());
-  assert.equal(out.version, 2);
+  assert.equal(out.version, 4);
   assert.equal(out.memos.length, 1);
   assert.equal(out.tagGroups.length, 8);
 });
@@ -668,6 +675,7 @@ test("F1: 折りたたんだまま、選択中のタグがない・別のメモ�
   ctx.$("tags-toggle").click();
   assert.equal(ctx.$("tags-summary").textContent, "選択中: 旅行");
   ctx.$("new").click();
+  await tick();
   assert.equal(ctx.$("tags-summary").textContent, "選択中のタグはありません");
 });
 
@@ -774,4 +782,772 @@ test("P7: マニフェストにサイドパネルの権限と既定のページ�
   const dist = await readFile("dist/panel.html", "utf8");
   assert.ok(dist.includes('<body class="panel">'));
   assert.equal(dist.replace('<body class="panel">', "<body>"), await readFile("src/memos.html", "utf8"), "<body>の1か所以外は、メモ管理画面と同じ");
+});
+
+// ---- 新規メモ(N1・N2) ----
+test("N1: 「新規メモ」で、「無題」のメモが一覧に加わり、選択されて編集画面が出る。既存のメモは変わらない", async () => {
+  const ctx = await setup({ memos: [memoWith(["旅行"], { title: "既存" })] });
+  const before = JSON.stringify(ctx.store.memos[0]);
+  ctx.$("new").click();
+  await tick();
+  assert.equal(ctx.store.memos.length, 2);
+  assert.equal(JSON.stringify(ctx.store.memos[0]), before);
+  const created = ctx.store.memos[1];
+  assert.equal(created.title, "無題");
+  assert.deepEqual(created.tags, []);
+  assert.equal(ctx.doc.querySelectorAll("#list li").length, 2);
+  assert.equal(ctx.doc.querySelector("#list li.active .t").textContent, "無題");
+  assert.equal(ctx.$("title").value, "無題");
+  assert.equal(ctx.dom.window.location.hash, "#" + created.id);
+  assert.equal(ctx.doc.activeElement, ctx.$("title"));
+});
+
+test("N2: カレンダーの「この日付で新規メモ」も、「無題」のメモを日付つきで作って選択する", async () => {
+  const ctx = await setup();
+  ctx.$("tab-cal").click();
+  [...ctx.$("day-panel").querySelectorAll("button")].find((b) => b.textContent === "この日付で新規メモ").click();
+  await tick();
+  const d = new Date();
+  const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  assert.equal(ctx.store.memos.length, 1);
+  assert.equal(ctx.store.memos[0].title, "無題");
+  assert.deepEqual(ctx.store.memos[0].dates, [ymd], "カレンダーで選んだ日の、単発の日付");
+  assert.equal(ctx.$("editor").hidden, false);
+  assert.equal(ctx.$("calendar").hidden, true);
+  assert.equal(ctx.$("title").value, "無題");
+});
+
+// ---- ドラッグのつまみ(H1〜H3) ----
+const keyOn = (ctx, el, key) => el.dispatchEvent(new ctx.dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+
+test("H1: タグとグループに6点のつまみがあり、button ではない。自分で追加したタグには出ない", async () => {
+  const ctx = await setup({ memos: [memoWith(["ねこ"])] });
+  ctx.$("tag-edit").click();
+  assert.equal(ctx.doc.querySelectorAll("#tag-picker .tchip.edit .grip").length, 41);
+  assert.equal(ctx.doc.querySelectorAll("#tag-picker .tg-gh .grip").length, 8);
+  assert.equal(editChip(ctx, "ねこ").querySelector(".grip"), null);
+  const g = editChip(ctx, "料理").querySelector(".grip");
+  assert.equal(g.tagName, "SPAN");
+  assert.equal(g.tabIndex, 0);
+});
+
+test("H2: つまみは、ドラッグの開始条件を変えない(名前に触れても、つまみに触れても動く。削除ボタンでは動かない)", async () => {
+  const ctx = await setup();
+  ctx.$("tag-edit").click();
+  const chip = editChip(ctx, "料理");
+  mouseDown(ctx, chip.querySelector(".grip"));
+  assert.equal(chip.draggable, true);
+  mouseDown(ctx, chip.querySelector(".name"));
+  assert.equal(chip.draggable, true);
+  mouseDown(ctx, chip.querySelector("button"));
+  assert.equal(chip.draggable, false);
+});
+
+test("H3: キーボードで、タグを←→でグループ内、↑↓でグループ間(最後は「非表示のタグ」)へ動かせる。つまみにフォーカスが残る", async () => {
+  const ctx = await setup();
+  ctx.$("tag-edit").click();
+  keyOn(ctx, editChip(ctx, "料理").querySelector(".grip"), "ArrowLeft");
+  await tick();
+  assert.deepEqual(storedTags(ctx, "food"), ["料理", "レシピ", "カフェ", "グルメ"]);
+  assert.equal(ctx.doc.activeElement, editChip(ctx, "料理").querySelector(".grip"));
+  keyOn(ctx, editChip(ctx, "料理").querySelector(".grip"), "ArrowDown");
+  await tick();
+  assert.equal(storedTags(ctx, "travel")[0], "料理");
+  keyOn(ctx, editChip(ctx, "パソコン").querySelector(".grip"), "ArrowDown");
+  await tick();
+  assert.deepEqual(storedTags(ctx, "hidden"), ["パソコン"]);
+});
+
+test("H3: キーボードで、並びが変わらないときは保存しない。グループは↑↓で動く", async () => {
+  const ctx = await setup();
+  ctx.$("tag-edit").click();
+  keyOn(ctx, editChip(ctx, "レシピ").querySelector(".grip"), "ArrowLeft");
+  await tick();
+  assert.equal(ctx.store.tagGroups, undefined, "保存されていない");
+  keyOn(ctx, groupEl(ctx, "食").querySelector(".tg-gh .grip"), "ArrowDown");
+  await tick();
+  assert.deepEqual(ctx.store.tagGroups.map((g) => g.id).slice(0, 3), ["money", "travel", "food"]);
+});
+
+// ---- 自動保存(A1〜A6) ----
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const AUTOSAVE_WAIT = 1250; // AUTOSAVE_MS(1秒)より少し長く待つ
+const memoWrites = (ctx) => ctx.saved.filter((o) => "memos" in o);
+
+test("A1: 入力が止まって1秒たつと、自動で保存される(「自動保存しました」と出る)", async () => {
+  const ctx = await setup({ memos: [memoWith([], { title: "既存" })] }, "#m1");
+  ctx.type(ctx.$("title"), "書き換え");
+  await wait(300);
+  assert.equal(memoWrites(ctx).length, 0, "入力の直後には保存しない");
+  await wait(AUTOSAVE_WAIT - 300);
+  assert.equal(ctx.store.memos[0].title, "書き換え");
+  assert.equal(ctx.$("status").textContent, "自動保存しました");
+  assert.equal(ctx.$("title").value, "書き換え", "入力欄は触らない");
+});
+
+test("A2: 続けて入力している間は保存を延ばし、最後の内容を1回だけ保存する", async () => {
+  const ctx = await setup({ memos: [memoWith([], { title: "既存" })] }, "#m1");
+  ctx.type(ctx.$("body"), "あ");
+  await wait(600);
+  ctx.type(ctx.$("body"), "あい");
+  await wait(600);
+  assert.equal(memoWrites(ctx).length, 0);
+  await wait(AUTOSAVE_WAIT - 600);
+  assert.equal(memoWrites(ctx).length, 1);
+  assert.equal(ctx.store.memos[0].body, "あい");
+});
+
+test("A3: タグの付け外し・日付・色の変更も、自動で保存される", async () => {
+  const ctx = await setup({ memos: [memoWith([], { title: "既存" })] }, "#m1");
+  chipEl(ctx, "旅行").click();
+  await wait(AUTOSAVE_WAIT);
+  assert.deepEqual(ctx.store.memos[0].tags, ["旅行"]);
+  ctx.doc.querySelector("#swatches .swatch:nth-child(2)").click();
+  await wait(AUTOSAVE_WAIT);
+  assert.equal(ctx.store.memos[0].color, "#ffb3d1");
+});
+
+test("A4: 2文字未満のタグが選ばれているあいだは、自動では保存しない", async () => {
+  const ctx = await setup({ memos: [memoWith(["よ"], { title: "既存" })] }, "#m1");
+  ctx.type(ctx.$("title"), "書き換え");
+  await wait(AUTOSAVE_WAIT);
+  assert.equal(memoWrites(ctx).length, 0);
+  assert.equal(ctx.$("title").value, "書き換え", "入力は残る");
+});
+
+test("A5: 別のメモへ移る前に、編集中の内容を保存する", async () => {
+  const ctx = await setup({ memos: [memoWith([], { title: "一つ目" }), memoWith([], { id: "m2", title: "二つ目" })] }, "#m1");
+  ctx.type(ctx.$("title"), "一つ目を直した");
+  [...ctx.doc.querySelectorAll("#list li")].find((li) => li.textContent === "二つ目").click();
+  await tick();
+  assert.equal(ctx.store.memos.find((m) => m.id === "m1").title, "一つ目を直した");
+  assert.equal(ctx.$("title").value, "二つ目");
+});
+
+test("A6: 保存ボタンで保存したあとに、自動保存が重ねて保存しない。削除したメモは、よみがえらない", async () => {
+  const ctx = await setup({ memos: [memoWith([], { title: "既存" })] }, "#m1");
+  ctx.type(ctx.$("title"), "直した");
+  await ctx.save();
+  assert.equal(memoWrites(ctx).length, 1);
+  await wait(AUTOSAVE_WAIT);
+  assert.equal(memoWrites(ctx).length, 1, "同じ内容なので、保存しない");
+  ctx.type(ctx.$("title"), "さらに直した");
+  ctx.$("delete").click();
+  await wait(AUTOSAVE_WAIT);
+  assert.equal(ctx.store.memos.length, 0);
+});
+
+test("A7: 新規メモに入力すると、同じメモが自動保存される(メモが増えない)。メモがない画面で入力すると、新しいメモになる", async () => {
+  const ctx = await setup({ memos: [memoWith([])] });
+  ctx.$("new").click();
+  await tick();
+  ctx.type(ctx.$("title"), "買い物");
+  await wait(AUTOSAVE_WAIT);
+  assert.equal(ctx.store.memos.length, 2);
+  assert.equal(ctx.store.memos[1].title, "買い物");
+  const empty = await setup();
+  empty.type(empty.$("body"), "思いついたこと");
+  await wait(AUTOSAVE_WAIT);
+  assert.equal(empty.store.memos.length, 1);
+  assert.equal(empty.dom.window.location.hash, "#" + empty.store.memos[0].id);
+  assert.equal(empty.$("body").value, "思いついたこと");
+});
+
+// ---- 「!」ボタン(I1・I2)とタグ専用の画面(E1) ----
+test("I1: 説明文は「!」ボタンに移り、タイトルだけが残る。押すと開き、もう一度・Esc・外側のクリックで閉じる", async () => {
+  const ctx = await setup();
+  assert.equal(ctx.doc.querySelector(".fold-head label").textContent, "タグ");
+  assert.equal(ctx.doc.querySelector("#info-dates").previousElementSibling.querySelector("label").textContent, "日付");
+  const btn = ctx.doc.querySelector('button.info[aria-controls="info-dates"]');
+  const pop = ctx.$("info-dates");
+  assert.equal(pop.hidden, true);
+  assert.match(pop.textContent, /毎年くり返す/, "説明文は、schedule.ts の設定から作られる");
+  assert.match(pop.textContent, /当日は1種類、3日以内は2種類/);
+  btn.click();
+  assert.equal(pop.hidden, false);
+  assert.equal(btn.getAttribute("aria-expanded"), "true");
+  btn.click();
+  assert.equal(pop.hidden, true);
+  btn.click();
+  ctx.doc.dispatchEvent(new ctx.dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal(pop.hidden, true);
+  btn.click();
+  ctx.$("title").click();
+  assert.equal(pop.hidden, true, "外側のクリックで閉じる");
+});
+
+test("I2: タグの編集画面の説明と「非表示のタグ」の説明も「!」ボタンに入り、描き直しても動く", async () => {
+  const ctx = await setup();
+  ctx.$("tag-edit").click();
+  assert.equal(ctx.doc.querySelector("#tag-picker .tg-hint"), null, "説明の文は、画面に出していない");
+  const top = ctx.doc.querySelector("#tag-picker .title-row");
+  assert.equal(top.querySelector(".tg-title").textContent, "タグの編集");
+  const btn = top.querySelector("button.info");
+  const pop = ctx.doc.getElementById(btn.getAttribute("aria-controls"));
+  assert.equal(pop.hidden, true);
+  btn.click();
+  assert.equal(pop.hidden, false);
+  assert.match(pop.textContent, /ダブルクリック/);
+  const hbtn = groupEl(ctx, "非表示のタグ").querySelector("button.info");
+  hbtn.click();
+  assert.equal(ctx.doc.getElementById(hbtn.getAttribute("aria-controls")).hidden, false);
+  assert.equal(pop.hidden, true, "別の「!」を押すと、前のは閉じる");
+});
+
+test("E1: 「タグを編集」中は、画面がタグ専用に切り替わり(ページは移らない)、終えると戻る", async () => {
+  const ctx = await setup({ memos: [memoWith(["旅行"])] }, "#m1");
+  assert.equal(ctx.doc.body.classList.contains("tag-editing"), false);
+  ctx.$("tag-edit").click();
+  assert.equal(ctx.doc.body.classList.contains("tag-editing"), true);
+  assert.equal(ctx.dom.window.location.hash, "#m1", "アドレスは変わらない");
+  ctx.$("tag-edit").click();
+  assert.equal(ctx.doc.body.classList.contains("tag-editing"), false);
+  assert.ok(chipEl(ctx, "旅行"), "通常の表示に戻る");
+});
+
+// ---- メモ単位の非表示(HIDE1〜) と、画面にないフィールドの保全 ----
+const hiddenList = (ctx) => ctx.store.hiddenMemos ?? [];
+
+test("HIDE1: 「このメモを表示しない」で、そのメモが非表示になる。メモ本体(更新時刻・タグ)は変わらない", async () => {
+  const ctx = await setup({ memos: [memoWith(["旅行", "ホテル", "温泉"], { title: "京都" })] }, "#m1");
+  const before = JSON.stringify(ctx.store.memos);
+  assert.equal(ctx.$("hide").textContent, "このメモを表示しない");
+  assert.equal(ctx.$("hidden-note").hidden, true);
+  ctx.$("hide").click();
+  await tick();
+  assert.deepEqual(hiddenList(ctx), ["m1"]);
+  assert.equal(JSON.stringify(ctx.store.memos), before, "メモは書き換えない(更新時刻も、色の優先順位に影響しない)");
+  assert.equal(ctx.$("hide").textContent, "再表示する");
+  assert.equal(ctx.$("hidden-note").hidden, false);
+  assert.equal(ctx.doc.querySelector("#list li.hidden-memo .badge").textContent, "非表示", "一覧で確認できる");
+});
+
+test("HIDE2: 「再表示する」で、非表示の一覧から外れる(ほかのメモの非表示は変わらない)", async () => {
+  const ctx = await setup({ memos: [memoWith([]), memoWith([], { id: "m2", title: "別" })], hiddenMemos: ["m1", "m2"] }, "#m1");
+  assert.equal(ctx.$("hide").textContent, "再表示する");
+  ctx.$("hide").click();
+  await tick();
+  assert.deepEqual(hiddenList(ctx), ["m2"]);
+  assert.equal(ctx.$("hide").textContent, "このメモを表示しない");
+});
+
+test("HIDE3: メモを編集・保存・自動保存しても、非表示は外れない(自動では復活しない)", async () => {
+  const ctx = await setup({ memos: [memoWith(["旅行"])], hiddenMemos: ["m1"] }, "#m1");
+  ctx.type(ctx.$("title"), "直した");
+  await ctx.save();
+  assert.deepEqual(hiddenList(ctx), ["m1"]);
+  chipEl(ctx, "ホテル").click();
+  await wait(AUTOSAVE_WAIT);
+  assert.deepEqual(hiddenList(ctx), ["m1"]);
+  assert.deepEqual(ctx.store.memos[0].tags, ["旅行", "ホテル"], "編集は保存されている");
+});
+
+test("HIDE4: メモが選ばれていないときは、ボタンを押せない", async () => {
+  const ctx = await setup();
+  assert.equal(ctx.$("hide").disabled, true);
+});
+
+test("HIDE5: 別のメモの非表示は、選んだメモの表示に影響しない", async () => {
+  const ctx = await setup({ memos: [memoWith([]), memoWith([], { id: "m2", title: "別" })], hiddenMemos: ["m2"] }, "#m1");
+  assert.equal(ctx.$("hidden-note").hidden, true);
+  assert.equal(ctx.doc.querySelectorAll("#list li.hidden-memo").length, 1);
+});
+
+test("HIDE6: メモを削除すると、非表示の一覧からもそのIDを外す", async () => {
+  const ctx = await setup({ memos: [memoWith([]), memoWith([], { id: "m2" })], hiddenMemos: ["m1", "m2"] }, "#m1");
+  ctx.$("delete").click();
+  await tick(60);
+  assert.deepEqual(ctx.store.memos.map((m) => m.id), ["m2"]);
+  assert.deepEqual(hiddenList(ctx), ["m2"]);
+});
+
+test("HIDE7: 書き出しに非表示の一覧が入る。読み込みは、いまの非表示に足すだけで、再表示にはしない", async () => {
+  const ctx = await setup({ memos: [memoWith([])], hiddenMemos: ["m1"] });
+  ctx.$("export").click();
+  const out = JSON.parse(await ctx.blobs.at(-1).text());
+  assert.equal(out.version, 4);
+  assert.deepEqual(out.hiddenMemos, ["m1"]);
+  assert.equal("events" in out, false, "予定は日付に統合した(書き出しに含めない)");
+  await doImport(ctx, { version: 3, memos: [memoWith([], { id: "imp" })], hiddenMemos: ["imp", 5, ""] });
+  assert.deepEqual(hiddenList(ctx).sort(), ["imp", "m1"], "不正な項目は捨て、足すだけ");
+  await doImport(ctx, { version: 2, memos: [memoWith([], { id: "m1" })] }); // 旧形式(非表示の情報なし)
+  assert.deepEqual(hiddenList(ctx).sort(), ["imp", "m1"], "読み込みで再表示にならない");
+});
+
+test("HIDE8: 画面にないフィールド(予定・重要度)は、保存・自動保存・読み込みで消えない", async () => {
+  const ctx = await setup({ memos: [memoWith([], { title: "既存", eventId: "e1", importance: "important" })] }, "#m1");
+  ctx.type(ctx.$("title"), "直した");
+  await ctx.save();
+  assert.equal(ctx.store.memos[0].eventId, "e1");
+  assert.equal(ctx.store.memos[0].importance, "important");
+  ctx.type(ctx.$("body"), "本文");
+  await wait(AUTOSAVE_WAIT);
+  assert.equal(ctx.store.memos[0].body, "本文");
+  assert.equal(ctx.store.memos[0].eventId, "e1");
+  await doImport(ctx, { version: 3, memos: [memoWith([], { id: "imp", eventId: "e2", importance: "important" })] });
+  const imp = ctx.store.memos.find((m) => m.id === "imp");
+  assert.deepEqual([imp.eventId, imp.importance], ["e2", "important"]);
+});
+
+// ---- 日付(予定を統合した、メモの日付)と完了 ----
+const todayFull = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+const dayFull = (n) => {
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+const chips = (ctx) => [...ctx.doc.querySelectorAll("#date-chips .chip")];
+const chipBtn = (chip, text) => [...chip.querySelectorAll("button")].find((b) => b.textContent === text);
+
+test("DT1: メモに日付を1つ設定できる(単発)。設定すると自動保存され、新しい日付の入力欄は隠れる(1メモ1日付)", async () => {
+  const ctx = await setup({ memos: [memoWith([])] }, "#m1");
+  assert.equal(ctx.$("date-add").hidden, false);
+  ctx.type(ctx.$("add-date"), "2026-12-20", "change");
+  assert.match(chips(ctx)[0].textContent, /2026年12月20日/);
+  assert.equal(ctx.$("date-add").hidden, true, "新しく設定できる日付は1つだけ");
+  assert.equal(ctx.$("add-date").value, "");
+  await wait(AUTOSAVE_WAIT);
+  assert.deepEqual(ctx.store.memos[0].dates, ["2026-12-20"]);
+  assert.equal("doneDates" in ctx.store.memos[0], false);
+});
+
+test("DT2: 「毎年くり返す」を選ぶと、毎年の日付(MM-DD)として設定される", async () => {
+  const ctx = await setup({ memos: [memoWith([])] }, "#m1");
+  ctx.$("date-yearly").checked = true;
+  ctx.type(ctx.$("add-date"), "2026-12-20", "change");
+  assert.match(chips(ctx)[0].textContent, /毎年 12月20日/);
+  await wait(AUTOSAVE_WAIT);
+  assert.deepEqual(ctx.store.memos[0].dates, ["12-20"]);
+});
+
+test("DT3: 日付を外すと、完了の記録も外れ、入力欄がまた出る。日付を設定しなくても、メモは使える", async () => {
+  const ctx = await setup({ memos: [memoWith([], { dates: ["2026-12-20"], doneDates: ["2026-12-20"] })] }, "#m1");
+  chipBtn(chips(ctx)[0], "×").click();
+  assert.equal(chips(ctx).length, 0);
+  assert.equal(ctx.$("date-add").hidden, false);
+  await wait(AUTOSAVE_WAIT);
+  assert.deepEqual(ctx.store.memos[0].dates, []);
+  assert.equal("doneDates" in ctx.store.memos[0], false);
+});
+
+test("DT4: 完了にする・取り消す。完了は、その日付の発生日ごとに記録される(日付の状態は文字で出る)", async () => {
+  const day = dayFull(2);
+  const ctx = await setup({ memos: [memoWith([], { dates: [day] })] }, "#m1");
+  assert.match(chips(ctx)[0].textContent, /あと2日/);
+  chipBtn(chips(ctx)[0], "完了にする").click();
+  assert.match(chips(ctx)[0].textContent, /完了/);
+  await wait(AUTOSAVE_WAIT);
+  assert.deepEqual(ctx.store.memos[0].doneDates, [day]);
+  assert.deepEqual(ctx.store.memos[0].dates, [day], "日付は残る");
+  chipBtn(chips(ctx)[0], "完了を取り消す").click();
+  await wait(AUTOSAVE_WAIT);
+  assert.equal("doneDates" in ctx.store.memos[0], false);
+});
+
+test("DT5: 毎年の日付の完了は、次に来る日(その年)の分だけを記録する", async () => {
+  const day = dayFull(1);
+  const ctx = await setup({ memos: [memoWith([], { dates: [day.slice(5)] })] }, "#m1");
+  chipBtn(chips(ctx)[0], "完了にする").click();
+  await wait(AUTOSAVE_WAIT);
+  assert.deepEqual(ctx.store.memos[0].doneDates, [day], "その年の発生日");
+  assert.deepEqual(ctx.store.memos[0].dates, [day.slice(5)], "毎年の日付そのものは、残る(来年は、また有効)");
+});
+
+test("DT6: 複数の日付を持つ古いメモは、そのまま全部表示し、日付ごとに完了を操作できる(1つ完了しても、ほかは変わらない)", async () => {
+  const a = dayFull(1);
+  const b = dayFull(2);
+  const ctx = await setup({ memos: [memoWith([], { dates: ["12-07", a, b] })] }, "#m1");
+  assert.equal(chips(ctx).length, 3);
+  assert.equal(ctx.$("date-add").hidden, true);
+  chipBtn(chips(ctx)[1], "完了にする").click();
+  await wait(AUTOSAVE_WAIT);
+  assert.deepEqual(ctx.store.memos[0].doneDates, [a]);
+  assert.match(chips(ctx)[1].textContent, /完了/);
+  assert.match(chips(ctx)[2].textContent, /あと2日/, "別の日付の状態は、変わらない");
+});
+
+test("DT7: 日付の説明文と、設定の見出しは、schedule.ts の設定から作られる(数字が画面に固定されていない)", async () => {
+  const ctx = await setup();
+  assert.match(ctx.$("info-dates").textContent, /当日は1種類、3日以内は2種類、それ以外は通常の3種類/);
+  assert.equal(ctx.$("tc-soon-label").textContent, "期限が近い(3日以内)");
+});
+
+test("DT8: カレンダーに、日付のあるメモが出る(単発はその日、毎年は毎年その月日)。日付を選ぶと、その日のメモを開ける", async () => {
+  const ctx = await setup({ memos: [memoWith([], { id: "m1", title: "単発", dates: [todayFull()] }), memoWith([], { id: "m2", title: "毎年", dates: [todayFull().slice(5)] }), memoWith([], { id: "m3", title: "別の日", dates: ["2000-01-01"] })] });
+  ctx.$("tab-cal").click();
+  const panelText = ctx.$("day-panel").textContent;
+  assert.ok(panelText.includes("単発") && panelText.includes("毎年"));
+  assert.ok(!panelText.includes("別の日"));
+  const row = [...ctx.$("day-panel").querySelectorAll("li")].find((li) => li.textContent.includes("単発"));
+  row.click();
+  assert.equal(ctx.$("title").value, "単発");
+});
+
+test("DT9: 旧い形式のデータ(予定が別)で開くと、日付に統合される。控えが残り、予定のないメモも消えない", async () => {
+  const ctx = await setup({
+    dataVersion: 1,
+    memos: [memoWith(["旅行", "ホテル", "温泉"], { id: "m1", title: "京都旅行", eventId: "e1", dates: ["12-07"] })],
+    events: [{ id: "e1", title: "京都", date: "2026-12-20", done: true }, { id: "e2", title: "歯医者", date: "2026-12-25" }],
+  });
+  assert.equal(ctx.store.dataVersion, 2);
+  const m1 = ctx.store.memos.find((m) => m.id === "m1");
+  assert.deepEqual(m1.dates, ["12-07", "2026-12-20"]);
+  assert.deepEqual(m1.doneDates, ["2026-12-20"]);
+  const orphan = ctx.store.memos.find((m) => m.id === "event-e2");
+  assert.deepEqual([orphan.title, orphan.dates], ["歯医者", ["2026-12-25"]]);
+  assert.equal(ctx.store.backup_v1.memos.length, 1, "移行前の控え");
+  assert.equal(ctx.store.events.length, 2, "元の予定のデータは残す");
+  assert.ok([...ctx.doc.querySelectorAll("#list li .t")].some((e) => e.textContent === "歯医者"), "予定だったものが、メモとして一覧に出る");
+});
+
+test("DT10: 旧い書き出し(予定が別・version 3)を読み込むと、日付に統合して取り込む。不正な日付は捨てる", async () => {
+  const ctx = await setup();
+  await doImport(ctx, {
+    version: 3,
+    memos: [memoWith([], { id: "x", eventId: "e1", dates: ["12-07", "2026-02-30", "bad"], doneDates: ["2026-12-20", "nope"] })],
+    events: [{ id: "e1", title: "予定", date: "2026-12-20", done: true }, { id: "e9", title: "紐付けなし", date: "2026-12-30" }],
+  });
+  const x = ctx.store.memos.find((m) => m.id === "x");
+  assert.deepEqual(x.dates, ["12-07", "2026-12-20"], "不正な日付は捨て、予定の日付が加わる");
+  assert.deepEqual(x.doneDates, ["2026-12-20"]);
+  assert.ok(ctx.store.memos.some((m) => m.id === "event-e9" && m.title === "紐付けなし"));
+});
+
+test("DT11: 書き出し→読み込みで、日付と完了が、そのまま戻る", async () => {
+  const a = await setup({ memos: [memoWith([], { dates: ["2026-12-20", "12-07"], doneDates: ["2026-12-20"] })] });
+  a.$("export").click();
+  const out = JSON.parse(await a.blobs.at(-1).text());
+  const b = await setup();
+  await doImport(b, out);
+  assert.deepEqual(b.store.memos[0].dates, ["2026-12-20", "12-07"]);
+  assert.deepEqual(b.store.memos[0].doneDates, ["2026-12-20"]);
+});
+
+// ---- 重要度(IMP1〜) ----
+test("IMP1: 重要度は初期値が「通常」で、入力は任意。「重要」にすると自動保存され、一覧に文字で示す。通常に戻すと、フィールドごと持たない", async () => {
+  const ctx = await setup({ memos: [memoWith([], { title: "既存" })] }, "#m1");
+  assert.equal(ctx.$("imp-normal").getAttribute("aria-pressed"), "true");
+  assert.equal(ctx.$("imp-important").getAttribute("aria-pressed"), "false");
+  assert.equal("importance" in ctx.store.memos[0], false, "旧データは、そのまま");
+  ctx.$("imp-important").click();
+  assert.equal(ctx.$("imp-important").getAttribute("aria-pressed"), "true");
+  await wait(AUTOSAVE_WAIT);
+  assert.equal(ctx.store.memos[0].importance, "important");
+  assert.deepEqual(ctx.store.memos[0].tags, [], "ほかの内容は変わらない");
+  assert.equal(ctx.doc.querySelector("#list li .badge").textContent, "重要");
+  ctx.$("imp-normal").click();
+  await wait(AUTOSAVE_WAIT);
+  assert.equal("importance" in ctx.store.memos[0], false);
+});
+
+test("IMP2: 重要度を入力しなくても保存できる(タイトルだけ変えても、重要度のフィールドは増えない)", async () => {
+  const ctx = await setup({ memos: [memoWith([], { title: "既存" })] }, "#m1");
+  ctx.type(ctx.$("title"), "直した");
+  await ctx.save();
+  assert.equal("importance" in ctx.store.memos[0], false);
+});
+
+test("IMP3: メモを切り替えると、そのメモの重要度が出る。重要度の変更は、非表示を解除しない", async () => {
+  const ctx = await setup({ memos: [memoWith([], { importance: "important" }), memoWith([], { id: "m2", title: "別" })], hiddenMemos: ["m2"] }, "#m1");
+  assert.equal(ctx.$("imp-important").getAttribute("aria-pressed"), "true");
+  [...ctx.doc.querySelectorAll("#list li")].find((li) => li.textContent.includes("別")).click();
+  await tick();
+  assert.equal(ctx.$("imp-normal").getAttribute("aria-pressed"), "true");
+  ctx.$("imp-important").click();
+  await wait(AUTOSAVE_WAIT);
+  assert.equal(ctx.store.memos.find((m) => m.id === "m2").importance, "important");
+  assert.deepEqual(ctx.store.hiddenMemos, ["m2"], "重要にしても、非表示のまま");
+});
+
+// ---- サイドパネルの一覧(このページに関連するメモ)と、自動の再表示抑制 ----
+const MM = (memoId, extra = {}) => ({ memoId, tier: "normal", days: null, important: false, kinds: 3, updatedAt: 1, ...extra });
+const withTab = (matched, tabId = 7) => ({ tabResults: { [String(tabId)]: matched } });
+const items = (ctx) => [...ctx.doc.querySelectorAll("#pl-items li")];
+const suppressionOf = (ctx, id) => ctx.store.suppressions?.[id];
+const HOUR_MS = 60 * 60 * 1000;
+const near = (value, expected, tol = 5000) => Math.abs(value - expected) <= tol;
+
+test("L1: アイコンから開くと(id が空)、いまのタブの関連メモを、優先順位の順に一覧する(タイトル・タグ・本文の一部・文字のラベル)", async () => {
+  const memosSeed = [
+    memoWith(["旅行", "ホテル", "温泉"], { id: "a", title: "京都旅行", body: "清水寺と金閣寺を回る予定。".repeat(8) }),
+    memoWith(["仕事"], { id: "b", title: "報告" }),
+  ];
+  const ctx = await panel({ memos: memosSeed }, { panelMemo: { id: "", n: 1 }, ...withTab([MM("a", { tier: "today", days: 0, important: true }), MM("b")]) });
+  assert.equal(ctx.doc.body.classList.contains("panel-empty"), true, "一覧の画面(メモは選ばれていない)");
+  assert.deepEqual(items(ctx).map((li) => li.querySelector(".pl-title").textContent), ["京都旅行", "報告"]);
+  const first = items(ctx)[0];
+  assert.deepEqual([...first.querySelectorAll(".pl-lbl")].map((e) => e.textContent), ["予定当日", "重要"]);
+  assert.equal(first.querySelector(".pl-tags").textContent, "旅行、ホテル、温泉");
+  assert.ok(first.querySelector(".pl-body").textContent.endsWith("…"), "本文の冒頭だけ(50文字まで)");
+  assert.equal([...first.querySelector(".pl-body").textContent].length, 51);
+  assert.equal(ctx.$("pl-empty").hidden, true);
+});
+
+test("L2: 一覧は最大3件。非表示のメモ・見つからないメモは出さない。関連メモがなければ、その旨を出す", async () => {
+  const seed = ["a", "b", "c", "d", "e"].map((id) => memoWith([], { id, title: id }));
+  const ctx = await panel({ memos: seed, hiddenMemos: ["b"] }, { panelMemo: { id: "", n: 1 }, ...withTab(["a", "b", "c", "d", "e", "ghost"].map((id) => MM(id))) });
+  assert.deepEqual(items(ctx).map((li) => li.dataset.memoId), ["a", "c", "d"], "非表示を除いて、最大3件");
+  const none = await panel({ memos: seed }, { panelMemo: { id: "", n: 1 } });
+  assert.equal(items(none).length, 0);
+  assert.equal(none.$("pl-empty").hidden, false);
+});
+
+test("L3: パネルに表示した時点から、そのメモを1時間、自動で再表示しない(メモ単位。保存はブラウザを再起動しても残る)", async () => {
+  const seed = [memoWith([], { id: "a", title: "A" }), memoWith([], { id: "b", title: "B" }), memoWith([], { id: "c", title: "C" })];
+  const ctx = await panel({ memos: seed }, { panelMemo: { id: "", n: 1 }, ...withTab([MM("a"), MM("b")]) });
+  const t = Date.now();
+  assert.ok(near(suppressionOf(ctx, "a"), t + HOUR_MS));
+  assert.ok(near(suppressionOf(ctx, "b"), t + HOUR_MS));
+  assert.equal(suppressionOf(ctx, "c"), undefined, "表示していないメモには、触れない");
+  assert.equal(ctx.store.hiddenMemos, undefined, "非表示とは別のキーで管理する");
+});
+
+test("L4: すでに抑制中のメモは、再描画しても抑制を延ばさない", async () => {
+  const until = Date.now() + 10 * 60 * 1000;
+  const ctx = await panel({ memos: [memoWith([], { id: "a", title: "A" })], suppressions: { a: until } }, { panelMemo: { id: "", n: 1 }, ...withTab([MM("a")]) });
+  ctx.sessionStore.tabResults = withTab([MM("a")]).tabResults;
+  ctx.fireChanged({ tabResults: {} }, "session");
+  await tick();
+  assert.equal(suppressionOf(ctx, "a"), until);
+});
+
+test("L5: バッジ(タブの結果)が届いただけでは、抑制は始まらない。パネルが見えていないときも始まらない", async () => {
+  const seed = [memoWith([], { id: "a", title: "A" })];
+  const wide = await setup({ memos: seed }, "", { session: withTab([MM("a")]) }); // サイドパネルではない広い画面
+  assert.equal(wide.store.suppressions, undefined);
+  const hid = await setup({ memos: seed }, "", { panel: true, hiddenPanel: true, session: { panelMemo: { id: "", n: 1 }, ...withTab([MM("a")]) } });
+  assert.equal(items(hid).length, 1, "一覧は出る");
+  assert.equal(hid.store.suppressions, undefined, "見えていないので、表示したことにしない");
+});
+
+test("L6: ハイライトのクリックで詳細が表示されたときも、そのメモの抑制が始まる。一覧へ戻れる", async () => {
+  const seed = [memoWith([], { id: "a", title: "A" }), memoWith([], { id: "b", title: "B" })];
+  const ctx = await panel({ memos: seed }, { panelMemo: { id: "a", n: 1 }, ...withTab([MM("a"), MM("b")]) });
+  assert.equal(ctx.doc.body.classList.contains("panel-empty"), false);
+  assert.ok(near(suppressionOf(ctx, "a"), Date.now() + HOUR_MS));
+  assert.equal(suppressionOf(ctx, "b"), undefined, "詳細を見たメモだけ");
+  ctx.$("panel-back").click();
+  await tick();
+  assert.equal(ctx.doc.body.classList.contains("panel-empty"), true);
+  assert.equal(items(ctx).length, 2);
+});
+
+test("L7: 一覧から「開く」で詳細に移る。アイコンを押し直す(id が空)と、一覧に戻る", async () => {
+  const seed = [memoWith([], { id: "a", title: "A" })];
+  const ctx = await panel({ memos: seed }, { panelMemo: { id: "", n: 1 }, ...withTab([MM("a")]) });
+  [...items(ctx)[0].querySelectorAll("button")].find((b) => b.textContent === "開く").click();
+  assert.equal(ctx.$("title").value, "A");
+  assert.equal(ctx.doc.body.classList.contains("panel-empty"), false);
+  ctx.sessionStore.panelMemo = { id: "", n: 2 };
+  ctx.fireChanged({ panelMemo: {} }, "session");
+  await tick();
+  assert.equal(ctx.doc.body.classList.contains("panel-empty"), true);
+});
+
+test("L8: 一覧の「このメモを表示しない」で、そのメモが非表示になり、一覧から消える(ほかのメモは残る)", async () => {
+  const seed = [memoWith([], { id: "a", title: "A" }), memoWith([], { id: "b", title: "B" })];
+  const ctx = await panel({ memos: seed }, { panelMemo: { id: "", n: 1 }, ...withTab([MM("a"), MM("b")]) });
+  [...items(ctx)[0].querySelectorAll("button")].find((b) => b.textContent === "このメモを表示しない").click();
+  await tick();
+  assert.deepEqual(ctx.store.hiddenMemos, ["a"]);
+  assert.deepEqual(items(ctx).map((li) => li.dataset.memoId), ["b"]);
+});
+
+test("L9: タブを切り替えると、そのタブの関連メモを出す", async () => {
+  const seed = [memoWith([], { id: "a", title: "A" }), memoWith([], { id: "b", title: "B" })];
+  const ctx = await panel({ memos: seed }, { panelMemo: { id: "", n: 1 }, tabResults: { 7: [MM("a")], 8: [MM("b")] } });
+  assert.deepEqual(items(ctx).map((li) => li.dataset.memoId), ["a"]);
+  ctx.sessionStore.tabResults = { 7: [MM("a")], 8: [MM("b")] };
+  assert.equal(ctx.tabListeners.length, 1, "タブの切り替えを見ている");
+});
+
+test("S1: 管理画面で、抑制中のメモに案内と「抑制を解除」が出る。解除すると、すぐ候補に戻る(非表示は変わらない)", async () => {
+  const until = Date.now() + 30 * 60 * 1000;
+  const ctx = await setup({ memos: [memoWith([], { id: "m1" })], suppressions: { m1: until }, hiddenMemos: ["m1"] }, "#m1");
+  assert.equal(ctx.$("suppress-note").hidden, false);
+  assert.match(ctx.$("suppress-text").textContent, /1時間/);
+  assert.ok([...ctx.doc.querySelectorAll("#list li .badge")].some((b) => b.textContent === "抑制中"), "一覧にも文字で示す");
+  ctx.$("unsuppress").click();
+  await tick();
+  assert.deepEqual(ctx.store.suppressions, {});
+  assert.equal(ctx.$("suppress-note").hidden, true);
+  assert.deepEqual(ctx.store.hiddenMemos, ["m1"], "抑制の解除は、非表示を解かない");
+});
+
+test("S2: 抑制中でないメモには、抑制の案内は出ない。非表示の解除は、抑制の状態を触らない", async () => {
+  const until = Date.now() + 30 * 60 * 1000;
+  const ctx = await setup({ memos: [memoWith([], { id: "m1" })], suppressions: { m1: until }, hiddenMemos: ["m1"] }, "#m1");
+  ctx.$("hide").click(); // 再表示する
+  await tick();
+  assert.deepEqual(ctx.store.hiddenMemos, []);
+  assert.equal(ctx.store.suppressions.m1, until, "抑制は、そのまま");
+  const none = await setup({ memos: [memoWith([], { id: "m1" })] }, "#m1");
+  assert.equal(none.$("suppress-note").hidden, true);
+});
+
+// ---- 色(自動)と設定タブ(SET1〜) ----
+const swatchEls = (ctx) => [...ctx.doc.querySelectorAll("#swatches .swatch")];
+const gotoSettings = (ctx) => ctx.$("tab-set").click();
+const dotRgb = (li) => li.querySelector(".dot").style.backgroundColor;
+
+test("COL1: 新規メモは色を保存しない(自動)。色を選ぶと保存され、「自動」で外れる。色を選ばなくても使える", async () => {
+  const ctx = await setup({ memos: [memoWith([])] });
+  ctx.$("new").click();
+  await tick();
+  const created = ctx.store.memos.at(-1);
+  assert.equal("color" in created, false, "色を要求しない");
+  assert.equal(ctx.$("color-auto").getAttribute("aria-pressed"), "true");
+  swatchEls(ctx)[1].click();
+  await wait(AUTOSAVE_WAIT);
+  assert.equal(ctx.store.memos.at(-1).color, "#ffb3d1");
+  assert.equal(ctx.$("color-auto").getAttribute("aria-pressed"), "false");
+  ctx.$("color-auto").click();
+  await wait(AUTOSAVE_WAIT);
+  assert.equal("color" in ctx.store.memos.at(-1), false);
+});
+
+test("COL2: 既存メモの色は、勝手に変わらない(開いて保存しても、そのまま)。色のないメモを保存しても、色は付かない", async () => {
+  const ctx = await setup({ memos: [memoWith([], { color: "#c6ef6b" }), memoWith([], { id: "m2", title: "色なし" })] }, "#m1");
+  assert.equal(ctx.$("color-auto").getAttribute("aria-pressed"), "false");
+  assert.ok(swatchEls(ctx)[2].classList.contains("active"));
+  ctx.type(ctx.$("title"), "直した");
+  await ctx.save();
+  assert.equal(ctx.store.memos.find((m) => m.id === "m1").color, "#c6ef6b");
+  [...ctx.doc.querySelectorAll("#list li")].find((li) => li.textContent.includes("色なし")).click();
+  await tick();
+  ctx.type(ctx.$("title"), "色なしを直した");
+  await ctx.save();
+  assert.equal("color" in ctx.store.memos.find((m) => m.id === "m2"), false);
+});
+
+test("COL3: 一覧の点の色は、色が保存されていればその色、未設定なら、自動配色では日付の緊急度の色", async () => {
+  const day = (n) => {
+    const d = new Date();
+    d.setDate(d.getDate() + n);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  const ctx = await setup({
+    memos: [memoWith([], { id: "a", title: "A" }), memoWith([], { id: "b", title: "B", dates: [day(0)] }), memoWith([], { id: "c", title: "C", dates: [day(0)], color: "#00ff00" })],
+  });
+  const dot = (t) => dotRgb([...ctx.doc.querySelectorAll("#list li")].find((li) => li.textContent.includes(t)));
+  assert.equal(dot("A"), "rgb(255, 241, 118)", "日付なし: 通常の黄");
+  assert.equal(dot("B"), "rgb(255, 138, 128)", "日付が当日: 当日の色");
+  assert.equal(dot("C"), "rgb(0, 255, 0)", "保存された色が優先");
+});
+
+test("SET1: 設定タブが開く。マーカーの表示(通常 / 控えめ / 非表示)を切り替えると保存され、ほかの設定は消えない(初期は通常)", async () => {
+  const ctx = await setup({ settings: { palette: ["#aabbcc", "#ddeeff"], colorMode: "manual" } });
+  gotoSettings(ctx);
+  assert.equal(ctx.$("settings").hidden, false);
+  assert.equal(ctx.$("editor").hidden, true);
+  assert.equal(ctx.$("mk-normal").getAttribute("aria-pressed"), "true");
+  ctx.$("mk-subtle").click();
+  await tick();
+  assert.equal(ctx.store.settings.markerStyle, "subtle");
+  assert.deepEqual(ctx.store.settings.palette, ["#aabbcc", "#ddeeff"], "パレットは残る");
+  assert.equal(ctx.store.settings.colorMode, "manual");
+  assert.equal(ctx.$("mk-subtle").getAttribute("aria-pressed"), "true");
+  ctx.$("mk-off").click();
+  await tick();
+  assert.equal(ctx.store.settings.markerStyle, "off");
+});
+
+test("SET2: 配色(自動 / 手動)の切り替えと、自動配色の色の変更・初期色に戻す", async () => {
+  const ctx = await setup();
+  gotoSettings(ctx);
+  assert.equal(ctx.$("cm-auto").getAttribute("aria-pressed"), "true");
+  assert.equal(ctx.$("tc-today").value, "#ff8a80");
+  ctx.$("cm-manual").click();
+  await tick();
+  assert.equal(ctx.store.settings.colorMode, "manual");
+  ctx.type(ctx.$("tc-today"), "#123456", "change");
+  await tick();
+  assert.equal(ctx.store.settings.tierColors.today, "#123456");
+  assert.equal(ctx.store.settings.tierColors.soon, "#ffb74d", "ほかの段階の色は、そのまま");
+  ctx.$("tc-reset").click();
+  await tick();
+  assert.equal(ctx.store.settings.tierColors.today, "#ff8a80");
+  assert.equal(ctx.store.settings.colorMode, "manual", "配色の方式は、変わらない");
+});
+
+test("SET3: 読みにくい色(文字とのコントラスト比が4.5未満)を選ぶと、警告を出す。直せば消える", async () => {
+  const ctx = await setup();
+  gotoSettings(ctx);
+  assert.equal(ctx.$("tc-warn").hidden, true);
+  ctx.type(ctx.$("tc-soon"), "#222222", "change");
+  await tick();
+  assert.equal(ctx.$("tc-warn").hidden, false);
+  assert.match(ctx.$("tc-warn").textContent, /期限が近い.*読みにくく/);
+  ctx.type(ctx.$("tc-soon"), "#ffb74d", "change");
+  await tick();
+  assert.equal(ctx.$("tc-warn").hidden, true);
+});
+
+test("SET4: パレットの色を、設定で追加・削除できる(最後の1色は消せない)。編集画面には、追加・削除の操作がない", async () => {
+  const ctx = await setup();
+  assert.equal(ctx.doc.querySelector("#editor #add-color, #editor #del-color"), null);
+  gotoSettings(ctx);
+  ctx.type(ctx.$("pal-add"), "#123456", "change");
+  await tick();
+  assert.deepEqual(ctx.store.settings.palette.at(-1), "#123456");
+  const dels = () => [...ctx.doc.querySelectorAll("#pal-swatches .pal-item button")];
+  assert.equal(dels().length, 4);
+  dels()[0].click();
+  await tick();
+  assert.deepEqual(ctx.store.settings.palette, ["#ffb3d1", "#c6ef6b", "#123456"]);
+  for (let i = 0; i < 2; i++) {
+    dels()[0].click();
+    await tick();
+  }
+  assert.equal(ctx.store.settings.palette.length, 1);
+  assert.equal(dels()[0].disabled, true, "最後の1色は削除できない");
+});
+
+test("SET5: 「すべてのメモの色を自動に戻す」は、確認のうえで、色だけを外す(内容・更新時刻は変えない)。「いいえ」なら何も変えない", async () => {
+  const seed = [memoWith(["旅行"], { id: "a", title: "A", color: "#c6ef6b", updatedAt: 111 }), memoWith([], { id: "b", title: "B", updatedAt: 222 })];
+  const ctx = await setup({ memos: seed });
+  gotoSettings(ctx);
+  ctx.setConfirm(false);
+  ctx.$("colors-reset-all").click();
+  await tick();
+  assert.equal(ctx.store.memos[0].color, "#c6ef6b");
+  ctx.setConfirm(true);
+  ctx.$("colors-reset-all").click();
+  await tick(60);
+  assert.equal("color" in ctx.store.memos[0], false);
+  assert.deepEqual([ctx.store.memos[0].title, ctx.store.memos[0].tags, ctx.store.memos[0].updatedAt], ["A", ["旅行"], 111]);
+  assert.equal(ctx.store.memos[1].updatedAt, 222);
+  assert.match(ctx.$("set-msg").textContent, /1件/);
+});
+
+test("SET6: 設定タブで、非表示のメモと、自動で表示を控えているメモを確認し、それぞれ再表示・解除できる(別々の操作)", async () => {
+  const until = Date.now() + 20 * 60 * 1000;
+  const ctx = await setup({ memos: [memoWith([], { id: "a", title: "隠した" }), memoWith([], { id: "b", title: "控え中" })], hiddenMemos: ["a"], suppressions: { b: until } });
+  gotoSettings(ctx);
+  const names = (id) => [...ctx.doc.querySelectorAll(`#${id} li .t`)].map((e) => e.textContent);
+  assert.deepEqual(names("set-hidden"), ["隠した"]);
+  assert.match(names("set-suppressed")[0], /^控え中\(あと約\d+分\)$/);
+  assert.equal(ctx.$("set-hidden-empty").hidden, true);
+  ctx.doc.querySelector("#set-suppressed li button").click();
+  await tick();
+  assert.deepEqual(ctx.store.suppressions, {});
+  assert.deepEqual(ctx.store.hiddenMemos, ["a"], "抑制の解除は、非表示を解かない");
+  ctx.doc.querySelector("#set-hidden li button").click();
+  await tick();
+  assert.deepEqual(ctx.store.hiddenMemos, []);
+  assert.equal(ctx.$("set-hidden-empty").hidden, false);
+});
+
+test("SET7: 旧い形式の設定({ palette } だけ)でも、そのまま使える。別の画面での設定の変更も反映される", async () => {
+  const ctx = await setup({ settings: { palette: ["#aabbcc"] } });
+  assert.equal(swatchEls(ctx).length, 1);
+  gotoSettings(ctx);
+  assert.equal(ctx.$("cm-auto").getAttribute("aria-pressed"), "true");
+  ctx.store.settings = { markerStyle: "off", palette: ["#aabbcc"] };
+  ctx.fireChanged({ settings: {} }, "local");
+  await tick();
+  assert.equal(ctx.$("mk-off").getAttribute("aria-pressed"), "true");
 });

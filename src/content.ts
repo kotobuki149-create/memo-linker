@@ -1,26 +1,57 @@
-import { STORAGE_KEY, DEFAULT_COLOR, HEX_COLOR, loadMemos } from "./storage";
-import { buildTagEntries, buildDateIndex, TagEntry, DateIndex } from "./match";
-import { applyHighlights, clearHighlights, HL_CLASS, CHOOSER_ID } from "./highlight";
+import { STORAGE_KEY, HIDDEN_KEY, SUPPRESS_KEY, SETTINGS_KEY, DEFAULT_COLOR, loadMemos, loadHidden, loadSuppressions, loadSettings, sanitizeSettings, ensureMigrated, type Settings } from "./storage";
+import { markerColor } from "./colors";
+import { pageDateKeys, scheduleOf, type Tier } from "./schedule";
+import { snippet } from "./text";
+import { buildDateIndex, DateIndex } from "./match";
+import type { MemoTags } from "./density";
+import { labelsFor, selectTargets, type Matched } from "./candidates";
+import { applyHighlights, clearHighlights, hasCandidate, HL_CLASS, CHOOSER_ID } from "./highlight";
 import { todayKey } from "./dates";
 import type { Memo } from "./types";
 
 const DEBUG = false; // true にすると左下に動作状況を表示する
 
-let entries: TagEntry[] = [];
+/** ページ上の判定対象のメモ(異なる有効なタグが3種類以上のもの)。メモごとに独立して判定する */
+let memoTags: MemoTags[] = [];
+/** いまページ上でマーカーを付けている(優先順位の上位の)メモ。パネルやバッジも、この結果を使う */
+let shown: Matched[] = [];
+/** このページ(このタブの、いまの読み込み)で、すでに表示したメモ。自動抑制が始まっても、読んでいる最中のマーカーを消さない。再読み込みや別のページでは空に戻る */
+const shownHere = new Set<string>();
+/** 最後にバックグラウンドへ知らせた内容(同じ結果を、何度も送らないため) */
+let lastSent = "";
+
+/** ページ上の関連メモ(優先順位の上位)を、バックグラウンドに知らせる。タブごとのバッジとパネルの一覧は、この結果を使う */
+function notify() {
+  const payload = JSON.stringify(shown);
+  if (payload === lastSent) return;
+  lastSent = payload;
+  try {
+    chrome.runtime.sendMessage({ type: "page-result", matched: shown }).catch(() => {});
+  } catch {
+    /* 拡張機能が更新された直後などは失敗する。ページの再読み込みで復旧 */
+  }
+}
 let dateIndex: DateIndex = new Map();
 let memoById = new Map<string, Memo>();
 const pending = new Set<Node>();
 let timer: number | undefined;
 
-/** 該当メモが複数ある場合は、最後に更新したメモの色を使う(同時刻なら先に並んだ方) */
+/** 設定(配色・マーカーの表示)。保存されていなければ初期値 */
+let settings: Settings = sanitizeSettings(undefined);
+/** メモごとの、予定の段階(自動配色に使う。予定がなければ通常) */
+let tierById = new Map<string, Tier>();
+
+/**
+ * 該当メモが複数ある場合は、最後に更新したメモの色を使う(同時刻なら先に並んだ方)。
+ * 色が保存されているメモはその色、未設定のメモは、設定に応じて、予定の緊急度の色(自動配色)か既定の色(手動配色)。
+ */
 const colorOf = (ids: string[]): string => {
   let latest: Memo | undefined;
   for (const id of ids) {
     const m = memoById.get(id);
     if (m && (!latest || m.updatedAt > latest.updatedAt)) latest = m;
   }
-  const c = latest?.color;
-  return c && HEX_COLOR.test(c) ? c : DEFAULT_COLOR;
+  return markerColor(latest, latest ? tierById.get(latest.id) : undefined, settings.colorMode, settings.tierColors, settings.palette[0] ?? DEFAULT_COLOR);
 };
 
 // ---------- ハイライトの適用と監視 ----------
@@ -39,20 +70,36 @@ function observe() {
   if (document.body) observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 }
 
-function apply(roots: Node[]) {
+/** 最後に、ページ全体の評価をした時刻(performance.now の値) */
+let lastRender = -Infinity;
+/** 動的なページで、全体の評価を続けて行わないための最小の間隔(ミリ秒) */
+const RENDER_GAP = 1000;
+
+/** ページ全体の評価をやり直す。メモ単位の表示条件と密度は、ページ全体を見ないと決まらないため、追加分だけでは足りない */
+function render() {
   observer.disconnect(); // 自分の変更に反応して無限ループしないようにする
   try {
-    for (const r of roots) if (r.isConnected) applyHighlights(r, entries, colorOf, dateIndex);
+    clearHighlights();
+    document.documentElement.dataset.memoLinkerMarker = settings.markerStyle; // content.css が、控えめ(下線だけ)の見た目に使う
+    shown = applyHighlights(memoTags, colorOf, dateIndex, settings.markerStyle !== "off"); // 非表示でも、関連メモの判定(バッジ・パネル)は同じ
+    notify();
   } finally {
+    lastRender = performance.now();
     observe();
   }
 }
 
 function flush() {
+  const wait = RENDER_GAP - (performance.now() - lastRender);
+  if (wait > 0) {
+    timer = window.setTimeout(flush, wait); // 追加された分は、そのままためておく
+    return;
+  }
   timer = undefined;
-  const roots = [...pending];
+  const roots = [...pending].filter((r) => r.isConnected);
   pending.clear();
-  apply(roots);
+  // 追加された文章にタグや日付の候補がなければ、何も変わらないので、やり直さない
+  if (roots.some((r) => hasCandidate(r, memoTags, dateIndex))) render();
 }
 
 function badge(text: string) {
@@ -74,15 +121,20 @@ let appliedDay = todayKey();
 async function refresh() {
   appliedDay = todayKey();
   try {
-    const memos = await loadMemos();
+    await ensureMigrated(); // 旧い形式のままなら、日付の統合を済ませてから読む(何度呼んでも同じ結果)
+    const [memos, hiddenIds, suppressed, st] = await Promise.all([loadMemos(), loadHidden(), loadSuppressions(), loadSettings()]);
+    settings = st;
+    const hidden = new Set(hiddenIds);
+    const now = new Date();
+    // 抑制は、表示した時点から始まる。いまこのページに表示しているメモは、抑制が始まっても、このページでは残す
+    for (const m of shown) if ((suppressed[m.memoId] ?? 0) > now.getTime()) shownHere.add(m.memoId);
     memoById = new Map(memos.map((m) => [m.id, m]));
-    entries = buildTagEntries(memos);
-    dateIndex = buildDateIndex(memos);
-    observer.disconnect();
-    clearHighlights();
-    apply([document.body]);
+    tierById = new Map(memos.map((m) => [m.id, scheduleOf(m, now).tier]));
+    memoTags = selectTargets(memos, { hidden, now, suppressed: new Map(Object.entries(suppressed)), keep: shownHere }); // 予定の段階・非表示・自動抑制は、ここで一度だけ反映する
+    dateIndex = buildDateIndex(memos.filter((m) => !hidden.has(m.id)), (m) => pageDateKeys(m, now)); // 非表示のメモは、日付のマーカーも出さない。反応させる日付は、schedule.ts が決める
+    render();
     const n = document.querySelectorAll("." + HL_CLASS).length;
-    badge(`Memo Linker: メモ${memos.length}件 / タグ${entries.length}種 / 日付${dateIndex.size}種 / ハイライト${n}箇所`);
+    badge(`Memo Linker: メモ${memos.length}件 / タグ判定の対象${memoTags.length}件 / 日付${dateIndex.size}種 / ハイライト${n}箇所`);
   } catch (e) {
     console.error("[Memo Linker]", e);
     badge("Memo Linker エラー: " + String(e));
@@ -103,13 +155,20 @@ const CARD_CSS = `
   .card { position: fixed; z-index: 2147483647; box-sizing: border-box; background: #fff; color: #222;
     border: 1px solid #d6d6d6; border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.18);
     font: 13px/1.4 system-ui, "Yu Gothic UI", Meiryo, sans-serif; width: 270px; max-height: 300px; overflow: auto; }
-  .tip { pointer-events: none; }
+  .tip { pointer-events: none; width: 340px; }
   .head { padding: 6px 10px; font-size: 11px; color: #777; border-bottom: 1px solid #eee; }
   .row { display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box; padding: 7px 10px; }
   button.row { border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
   button.row:hover { background: #f3f3f3; }
   .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0,0,0,.15); }
-  .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }`;
+  .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row.has-body { align-items: flex-start; }
+  .row.has-body .dot { margin-top: 4px; }
+  .col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .labels { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+  .lbl { font-size: 11px; padding: 0 6px; color: #444; border: 1px solid #bbb; border-radius: 999px; }
+  .b { font-size: 12px; line-height: 1.4; color: #666; overflow: hidden; word-break: break-all;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }`;
 
 function layer(id: string) {
   const host = document.createElement("div");
@@ -121,7 +180,13 @@ function layer(id: string) {
   return { host, root };
 }
 
-function rowFor(id: string, tag: "div" | "button"): HTMLElement {
+/** メモの緊急度と重要度の、文字のラベル(いまページに表示しているメモだけ) */
+const labelsOf = (id: string): string[] => {
+  const m = shown.find((x) => x.memoId === id);
+  return m ? labelsFor(m) : [];
+};
+
+function rowFor(id: string, tag: "div" | "button", withBody = false): HTMLElement {
   const r = document.createElement(tag);
   r.className = "row";
   const dot = document.createElement("span");
@@ -130,7 +195,32 @@ function rowFor(id: string, tag: "div" | "button"): HTMLElement {
   const t = document.createElement("span");
   t.className = "t";
   t.textContent = memoById.get(id)?.title || "(無題)";
-  r.append(dot, t);
+  const snip = withBody ? snippet(memoById.get(id)?.body ?? "") : "";
+  const labels = withBody ? labelsOf(id) : [];
+  if (snip || labels.length) {
+    const b = document.createElement("span");
+    b.className = "b";
+    b.textContent = snip;
+    const col = document.createElement("span");
+    col.className = "col";
+    col.append(t);
+    if (labels.length) {
+      const l = document.createElement("span");
+      l.className = "labels"; // 色だけで伝えないよう、緊急度と重要度を文字でも示す
+      for (const text of labels) {
+        const c = document.createElement("span");
+        c.className = "lbl";
+        c.textContent = text;
+        l.append(c);
+      }
+      col.append(l);
+    }
+    if (snip) col.append(b);
+    r.classList.add("has-body");
+    r.append(dot, col);
+  } else {
+    r.append(dot, t);
+  }
   return r;
 }
 
@@ -184,10 +274,10 @@ function showTip(hl: HTMLElement) {
   const { host, root } = layer("memo-linker-tip");
   const card = document.createElement("div");
   card.className = "card tip";
-  ids.forEach((id) => card.append(rowFor(id, "div")));
+  ids.forEach((id) => card.append(rowFor(id, "div", true)));
   const rect = hl.getBoundingClientRect();
-  const h = Math.min(ids.length * 32 + 4, 300);
-  card.style.left = Math.max(4, Math.min(rect.left, innerWidth - 280)) + "px";
+  const h = Math.min(ids.length * 56 + 4, 300);
+  card.style.left = Math.max(4, Math.min(rect.left, innerWidth - 350)) + "px";
   if (rect.bottom + h + 10 > innerHeight && rect.top > h + 10) card.style.bottom = innerHeight - rect.top + 6 + "px";
   else card.style.top = rect.bottom + 6 + "px";
   root.append(card);
@@ -307,7 +397,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes[STORAGE_KEY]) void refresh();
+  if (area === "local" && (changes[STORAGE_KEY] || changes[HIDDEN_KEY] || changes[SUPPRESS_KEY] || changes[SETTINGS_KEY])) void refresh();
 });
 
 void refresh();

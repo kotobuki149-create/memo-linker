@@ -4,6 +4,7 @@ import {
   addTag, removeTag, renameTag, moveTagTo, addGroup, renameGroup, removeGroup, moveGroupTo, restoreDefaults,
 } from "./tagGroups";
 import { insertIndexColumn, insertIndexFlow } from "./dnd";
+import { makeInfo } from "./info";
 
 export interface PickerDeps {
   /** いまのタグ候補 */
@@ -19,6 +20,8 @@ export interface PickerDeps {
   newId(): string;
   /** 選択が変わったとき(前の通知を消すのに使う) */
   onSelectionChange(): void;
+  /** 「タグを編集」の画面に入った・出たとき(画面を、タグ専用に切り替えるのに使う) */
+  onEditModeChange?(on: boolean): void;
 }
 
 const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] => {
@@ -30,6 +33,8 @@ const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): 
 
 /** 選択中のタグのうち、非表示にしたものを、選択を外せるように出すときの見出し */
 export const HIDDEN_SELECTED_LABEL = `${HIDDEN_NAME}(選択中)`;
+
+const esc = (s: string) => s.replace(/["\\]/g, "\\$&");
 
 type Drag = { kind: "tag"; name: string } | { kind: "group"; id: string };
 
@@ -159,6 +164,55 @@ export function createTagPicker(host: HTMLElement, deps: PickerDeps) {
     el.ondragend = endDrag;
   }
 
+  /** 6点のつまみ。ドラッグの開始条件は変えず(どこに触れても動く)、見た目の手がかりとキーボード操作の入口にする */
+  function grip(label: string, onKey: (key: string) => void) {
+    const g = h("span", "grip");
+    g.tabIndex = 0;
+    g.setAttribute("role", "button");
+    g.setAttribute("aria-label", label);
+    g.title = "ドラッグ、または矢印キーで移動";
+    g.onkeydown = (e) => {
+      if (!e.key.startsWith("Arrow") || e.altKey || e.ctrlKey || e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onKey(e.key);
+    };
+    return g;
+  }
+
+  /** キーボードでの移動。並びが変わらないときは保存しない。移動後は、同じつまみにフォーカスを戻す */
+  async function keyboardMove(r: Result, focus: string) {
+    const groups = deps.getGroups();
+    if (r.ok && JSON.stringify(r.groups) === JSON.stringify(groups)) return;
+    pendingFocus = focus;
+    await commit(r);
+  }
+
+  /** ←→: グループ内で前後へ。↑↓: 上下のグループ(いちばん下は「非表示のタグ」)へ */
+  function moveTagByKey(groupId: string, name: string, key: string) {
+    const groups = deps.getGroups();
+    const i = groups.find((x) => x.id === groupId)?.tags.indexOf(name) ?? -1;
+    if (i < 0) return;
+    let r: Result | null = null;
+    if (key === "ArrowLeft") r = moveTagTo(groups, name, groupId, i - 1);
+    else if (key === "ArrowRight") r = moveTagTo(groups, name, groupId, i + 1);
+    else if (key === "ArrowUp" || key === "ArrowDown") {
+      const order = [...visibleGroups(groups).map((g) => g.id), HIDDEN_ID];
+      const next = order[order.indexOf(groupId) + (key === "ArrowUp" ? -1 : 1)];
+      if (next !== undefined) r = moveTagTo(groups, name, next, i);
+    }
+    if (r) void keyboardMove(r, `.tchip.edit[data-tag="${esc(name)}"] .grip`);
+  }
+
+  /** ↑↓: グループを1つ上・下へ */
+  function moveGroupByKey(id: string, key: string) {
+    if (key !== "ArrowUp" && key !== "ArrowDown") return;
+    const groups = deps.getGroups();
+    const i = visibleGroups(groups).findIndex((g) => g.id === id);
+    if (i < 0) return;
+    void keyboardMove(moveGroupTo(groups, id, key === "ArrowUp" ? i - 1 : i + 1), `section.tg.editing[data-group-id="${esc(id)}"] .tg-gh .grip`);
+  }
+
   type Plan = { kind: "tag"; name: string; to: string; index: number } | { kind: "group"; id: string; index: number };
   const draggedTag = () => (drag?.kind === "tag" ? drag.name : "");
   const tagChipsIn = (s: HTMLElement) => [...s.querySelectorAll<HTMLElement>(".tchips > .tchip[data-tag]")].filter((c) => c.dataset.tag !== draggedTag());
@@ -254,6 +308,7 @@ export function createTagPicker(host: HTMLElement, deps: PickerDeps) {
     const c = h("span", "tchip edit");
     c.dataset.tag = t;
     c.title = groupId === null ? "ドラッグして、グループに入れられます" : "ドラッグで移動・ダブルクリックで名前を変更";
+    if (groupId !== null) c.append(grip(`『${t}』を移動`, (k) => moveTagByKey(groupId, t, k)));
     c.append(h("span", "name", t));
     if (groupId !== null) {
       c.append(btn("×", "mini danger", () => void commit(removeTag(deps.getGroups(), groupId, t)), `『${t}』を候補から削除(メモに付いたタグは残ります)`));
@@ -267,20 +322,20 @@ export function createTagPicker(host: HTMLElement, deps: PickerDeps) {
 
   function editView() {
     const all = deps.getGroups();
-    const out: HTMLElement[] = [h("p", "tg-hint", "タグもグループも、ドラッグして並べ替えられます。タグは別のグループにも移せます。名前を変えるには、名前をダブルクリックします。")];
+    const out: HTMLElement[] = [];
 
     for (const g of visibleGroups(all)) {
       const s = h("section", "tg editing");
       s.dataset.groupId = g.id;
       const head = h("div", "tg-gh");
       if (editing?.kind === "group" && editing.id === g.id) {
-        s.append(renameForm("group", g.name, (v) => void doRenameGroup(g.id, v), "tg-gh"));
+        s.append(renameForm("group", g.name, (v) => void doRenameGroup(g.id, v), "tg-gh tg-renaming"));
         focusSel = `[data-group-id="${g.id}"] .tg-rename`;
       } else {
         const title = h("h4", "", g.name);
         title.title = "ドラッグで移動・ダブルクリックで名前を変更";
         title.ondblclick = () => startRename({ kind: "group", id: g.id });
-        head.append(title, btn("削除", "mini danger", () => void doRemoveGroup(g.id), `グループ『${g.name}』を削除`));
+        head.append(grip(`グループ『${g.name}』を移動`, (k) => moveGroupByKey(g.id, k)), title, btn("削除", "mini danger", () => void doRemoveGroup(g.id), `グループ『${g.name}』を削除`));
         s.append(head);
         s.ondblclick = (e) => {
           if (e.target === s || e.target === head) startRename({ kind: "group", id: g.id });
@@ -310,11 +365,12 @@ export function createTagPicker(host: HTMLElement, deps: PickerDeps) {
     const hid = h("section", "tg editing hidden-zone");
     hid.dataset.groupId = HIDDEN_ID;
     hid.dataset.hidden = "1";
-    hid.append(h("h4", "", HIDDEN_NAME));
+    const hinfo = makeInfo(`『${HIDDEN_NAME}』の説明`, "ここにタグをドラッグすると、候補から隠れます(メモに付いたタグは残ります)。ここから出せば、また候補に出ます。");
+    const hhead = h("div", "tg-gh");
+    hhead.append(h("h4", "", HIDDEN_NAME), hinfo.btn);
     const hchips = h("div", "tchips");
     hiddenTags(all).forEach((t) => hchips.append(editChip(HIDDEN_ID, t)));
-    hid.append(hchips);
-    if (!hiddenTags(all).length) hid.append(h("p", "tg-hint", "ここにタグをドラッグすると、候補から隠れます(メモに付いたタグは残ります)。"));
+    hid.append(hhead, hchips, hinfo.pop);
     makeDropZone(hid, HIDDEN_ID);
     out.push(hid);
     return out;
@@ -380,6 +436,7 @@ export function createTagPicker(host: HTMLElement, deps: PickerDeps) {
       editMode = !editMode;
       editing = null;
       error = "";
+      deps.onEditModeChange?.(editMode);
       render();
     });
     toggleBtn.id = "tag-edit";
@@ -394,7 +451,15 @@ export function createTagPicker(host: HTMLElement, deps: PickerDeps) {
     err.id = "tg-error";
     err.setAttribute("role", "alert");
     err.hidden = !error;
-    host.replaceChildren(head, ...(editMode ? [err] : []), ...body);
+    // 編集の画面には、タイトルと、操作の説明(「!」ボタンで開く)を添える
+    const top: HTMLElement[] = [];
+    if (editMode) {
+      const info = makeInfo("タグの編集の説明", "タグもグループも、ドラッグして並べ替えられます。タグは別のグループにも移せます。名前を変えるには、名前をダブルクリックします。「⋮⋮」のつまみにフォーカスすると、矢印キーでも動かせます(タグは←→で並べ替え、↑↓でグループ間。グループは↑↓)。");
+      const row = h("div", "title-row");
+      row.append(h("strong", "tg-title", "タグの編集"), info.btn);
+      top.push(row, info.pop);
+    }
+    host.replaceChildren(...top, head, ...(editMode ? [err] : []), ...body);
     const target = focusSel || pendingFocus;
     pendingFocus = "";
     if (target) (host.querySelector(target) as HTMLElement | null)?.focus();

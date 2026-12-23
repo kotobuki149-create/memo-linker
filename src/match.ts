@@ -6,7 +6,7 @@ export const CASE_SENSITIVE = false;
 /** これより短いタグは無効(1文字のタグでページ全体が色付きになるのを防ぐ) */
 export const MIN_TAG_LEN = 2;
 /** 同じタグがハイライトされる上限(1ページあたり)。超えた分は反応しない */
-export const MAX_PER_TAG = 20;
+export const MAX_PER_TAG = 2;
 
 /** タグの長さ(サロゲートペアは1文字として数える) */
 export const tagLength = (t: string): number => [...t].length;
@@ -44,10 +44,11 @@ export function buildTagEntries(memos: Memo[]): TagEntry[] {
   return [...map].map(([tag, ids]) => ({ tag, memoIds: [...ids] }));
 }
 
-export function buildDateIndex(memos: Memo[]): DateIndex {
+/** 日付のキー("MM-DD")→メモID。キーは、既定では、毎年の日付(旧い日付タグ)。呼び出し側(content.ts)が、schedule.ts の判定に基づくキーを渡す */
+export function buildDateIndex(memos: Memo[], keysOf: (m: Memo) => string[] = (m) => m.dates ?? []): DateIndex {
   const map = new Map<string, Set<string>>();
   for (const m of memos) {
-    for (const k of m.dates ?? []) {
+    for (const k of keysOf(m)) {
       if (!/^\d{2}-\d{2}$/.test(k)) continue;
       let set = map.get(k);
       if (!set) map.set(k, (set = new Set()));
@@ -85,8 +86,13 @@ export function findRanges(
       if (ids) found.push({ start: h.start, end: h.end, memoIds: ids, tags: [], today: h.key === todayKey });
     }
   }
+  return mergeRanges(found);
+}
+
+/** 重なる範囲を1つにまとめ、メモID・タグ・「今日」のフラグを合算する */
+export function mergeRanges(found: MatchRange[]): MatchRange[] {
   if (!found.length) return [];
-  found.sort((a, b) => a.start - b.start || b.end - a.end);
+  found = [...found].sort((a, b) => a.start - b.start || b.end - a.end);
   const merged: MatchRange[] = [];
   for (const r of found) {
     const last = merged[merged.length - 1];

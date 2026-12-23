@@ -127,6 +127,82 @@
   .tchip.ins-after { box-shadow: 3px 0 0 var(--accent); }
   .tg.ins-before { box-shadow: 0 -3px 0 var(--accent); }
   .tg.ins-after { box-shadow: 0 3px 0 var(--accent); }
+  /* グループ名の横にタグを並べる(縦の長さを縮める)。名前は左の列、タグは右で折り返す */
+  #tag-picker { gap: 8px; }
+  .tg { display: grid; grid-template-columns: minmax(5.5em, 8.5em) minmax(0, 1fr); column-gap: 10px; align-items: start; }
+  .tg h4 { margin: 0; padding-top: 7px; line-height: 1.3; overflow-wrap: anywhere; }
+  .tg > .tchips, .tg > .tg-add, .tg > .tg-hint { grid-column: 2; }
+  .tg > .tg-gh { grid-column: 1; margin-bottom: 0; }
+  .tg > .tg-gh.tg-renaming, .tg > .info-pop { grid-column: 1 / -1; }
+  .tg-gh h4 { padding-top: 0; }
+  .tg.editing > .tg-gh { padding-top: 5px; }
+  .tg.editing .tg-add { margin-top: 6px; }
+  /* 「!」ボタンと、その説明文 */
+  .title-row { display: flex; align-items: center; gap: 6px; margin: 22px 0 10px; }
+  .title-row label, .title-row .tg-title { margin: 0; }
+  .tg-title { font-size: 16px; }
+  .fold-head .title-row { margin: 0; }
+  button.info { flex: none; width: 20px; height: 20px; padding: 0; border-radius: 50%; font-size: 12px; font-weight: 700; line-height: 1; color: var(--muted); }
+  button.info[aria-expanded="true"] { color: #fff; background: var(--accent); border-color: var(--accent); }
+  .info-pop { margin: 0 0 8px; padding: 8px 12px; background: #fff; border: 1px solid var(--line); border-radius: 10px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+  .tg > .info-pop { margin: 6px 0 0; }
+  /* 「タグを編集」中は、画面をタグ専用に切り替える(ページは移らない) */
+  body.tag-editing aside { display: none; }
+  body.tag-editing #editor > :not(#tags-body) { display: none !important; }
+  body.tag-editing #tags-body { display: block !important; }
+  body.tag-editing #tags-body > .field-row { display: none; }
+  /* 設定 */
+  .set-h { margin: 0 0 6px; font-size: 22px; }
+  .set-sec { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line); }
+  .set-sec:first-of-type { border-top: 0; margin-top: 8px; }
+  .set-sec h3 { margin: 0; font-size: 16px; }
+  .set-sub { margin: 16px 0 8px; font-size: 13px; color: var(--muted); }
+  .tier-row { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+  .tier-row label { margin: 0; min-width: 11em; font-size: 14px; color: var(--text); font-weight: 400; }
+  .tier-row input[type=color] { width: 44px; height: 30px; padding: 0; border: 0; background: none; cursor: pointer; }
+  #set-hidden, #set-suppressed { padding: 0; }
+  #set-hidden li, #set-suppressed li { cursor: default; }
+  #set-hidden .t, #set-suppressed .t { flex: 1; }
+  #set-hidden button, #set-suppressed button, #pal-swatches button.mini { height: 28px; padding: 0 10px; font-size: 13px; }
+  .set-empty { color: var(--muted); font-size: 13px; }
+  .pal-item { display: inline-flex; align-items: center; gap: 4px; }
+  #color-auto[aria-pressed="true"] { color: #fff; background: var(--accent); border-color: var(--accent); font-weight: 700; }
+  body.panel #settings { display: none !important; }
+  /* サイドパネルの一覧 */
+  #panel-list h3 { margin: 0; font-size: 15px; }
+  #pl-items { padding: 0; }
+  #pl-items li { display: block; cursor: default; background: #fff; border: 1px solid var(--line); margin-bottom: 8px; }
+  .pl-title { font-weight: 700; }
+  .pl-labels { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .pl-lbl { font-size: 11px; padding: 0 6px; color: var(--text); border: 1px solid var(--muted); border-radius: 999px; }
+  .pl-tags, .pl-body { margin-top: 4px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .pl-body { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .pl-actions { display: flex; gap: 6px; margin-top: 8px; }
+  .pl-actions button { height: 28px; padding: 0 10px; font-size: 13px; }
+  .pl-empty { color: var(--muted); }
+  /* 重要度 */
+  .seg { display: inline-flex; gap: 0; }
+  .seg button { border-radius: 0; margin-left: -1px; }
+  .seg button:first-child { border-radius: 10px 0 0 10px; margin-left: 0; }
+  .seg button:last-child { border-radius: 0 10px 10px 0; }
+  .seg button[aria-pressed="true"] { color: #fff; background: var(--accent); border-color: var(--accent); font-weight: 700; }
+  li .badges { margin-left: auto; display: flex; gap: 4px; }
+  /* 予定 */
+  .date-add { display: inline-flex; align-items: center; gap: 12px; }
+  .date-add .yearly { margin: 0; font-size: 14px; font-weight: 400; color: var(--text); display: inline-flex; align-items: center; gap: 4px; }
+  .chip-state { font-size: 12px; color: var(--muted); }
+  .chip .chip-done { width: auto; height: 24px; padding: 0 8px; border-radius: 12px; font-size: 12px; }
+  /* 非表示のメモ */
+  li.hidden-memo { opacity: .6; }
+  li .badge { flex: none; padding: 0 6px; font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; }
+  .hidden-note { margin: 10px 0 0; }
+  #hide { height: 38px; font-size: 14px; }
+  /* ドラッグのつまみ(6点)。通常は控えめ、ホバー・フォーカスで目立たせる */
+  .grip { flex: none; width: 10px; height: 15px; margin-right: 6px; border-radius: 3px; color: var(--muted); opacity: .35; cursor: grab;
+    background: radial-gradient(circle, currentColor 1.2px, transparent 1.6px) 0 0 / 5px 5px; }
+  .tchip.edit:hover .grip, .tg-gh:hover .grip { opacity: .7; }
+  .grip:hover, .grip:focus-visible { opacity: 1; color: var(--accent); }
+  .grip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   /* タグの欄の折りたたみ */
   .fold-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 22px 0 10px; }
   .fold-head label { margin: 0; }
@@ -135,31 +211,43 @@
   .tags-summary { margin: 0 0 4px; padding: 8px 12px; background: #fff; border: 1px solid var(--line); border-radius: 12px; color: var(--muted); font-size: 13px; }
   /* サイドパネル(ページの横): 選んだメモの表示・編集だけ。一覧・新規・カレンダー・タグ候補の編集は、広い画面で行う */
   .panel-only, #panel-empty { display: none; }
-  body.panel .panel-only { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+  body.panel .panel-only { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  body.panel.panel-empty #panel-back { display: none; }
+  #panel-list { display: none; }
+  body.panel.panel-empty #panel-list { display: block; }
   body.panel aside, body.panel #calendar { display: none !important; }
   body.panel .pane { padding: 16px 14px 24px; }
   body.panel #title { font-size: 18px; }
   body.panel .tg-head { display: none; }
   body.panel.panel-empty #panel-empty { display: block; margin: 8px 0 0; color: var(--muted); }
-  body.panel.panel-empty #editor > :not(#panel-bar):not(#panel-empty) { display: none; }
+  body.panel.panel-empty #editor > :not(#panel-bar):not(#panel-empty):not(#panel-list) { display: none; }
 </style>
 </head>
 <body>
 <aside>
-  <div class="tabs"><button id="tab-memo" class="tab active">メモ</button><button id="tab-cal" class="tab">カレンダー</button></div>
+  <div class="tabs"><button id="tab-memo" class="tab active">メモ</button><button id="tab-cal" class="tab">カレンダー</button><button id="tab-set" class="tab">設定</button></div>
   <div class="bar"><button id="new" class="primary">＋ 新規メモ</button></div>
   <ul id="list"></ul>
   <div class="foot"><button id="export">書き出し</button><button id="import-btn">読み込み</button></div>
   <input type="file" id="import" accept="application/json" hidden>
 </aside>
 <main id="editor" class="pane">
-  <div id="panel-bar" class="panel-only"><button id="open-wide" type="button">広い画面で開く ↗</button></div>
+  <div id="panel-bar" class="panel-only"><button id="panel-back" type="button">← 一覧へ</button><button id="open-wide" type="button">広い画面で開く ↗</button></div>
+  <section id="panel-list">
+    <div class="title-row"><h3>このページに関連するメモ</h3><button type="button" class="info" aria-expanded="false" aria-controls="info-panel" aria-label="関連メモの説明">!</button></div>
+    <p id="info-panel" class="info-pop" role="note" hidden>このページに関連するメモを、優先順位の高い順に、最大3件まで表示します。ここに表示したメモは、1時間のあいだ、ほかのページでは自動で表示を控えます(いま開いているページでは、そのまま表示されます)。「このメモを表示しない」を押すと、再表示するまで表示されません。</p>
+    <ul id="pl-items"></ul>
+    <p id="pl-empty" class="pl-empty" hidden>このページに関連するメモはありません。</p>
+  </section>
   <p id="panel-empty">ページ上のハイライトをクリックすると、ここにそのメモが表示されます。新しいメモの作成や、メモの一覧は、広い画面で行えます。</p>
   <input type="text" id="title" placeholder="タイトル">
+  <p id="suppress-note" class="info-pop hidden-note" role="note" hidden><span id="suppress-text"></span> <button id="unsuppress" type="button">抑制を解除</button></p>
+  <p id="hidden-note" class="info-pop hidden-note" role="note" hidden>このメモは非表示です。ページ上のマーカーや表示には出ません(タグが一致しても、予定の当日になっても、「再表示する」を押すまで戻りません)。</p>
   <div class="fold-head">
-    <label>タグ(押して付け外しします。ページ内でこの文字列と一致した箇所がハイライトされます)</label>
+    <div class="title-row"><label>タグ</label><button type="button" class="info" aria-expanded="false" aria-controls="info-tags" aria-label="タグの説明">!</button></div>
     <button id="tags-toggle" class="fold-toggle" type="button" aria-expanded="true" aria-controls="tags-body" title="タグの欄を折りたたむ・開く">∨</button>
   </div>
+  <p id="info-tags" class="info-pop" role="note" hidden>押して付け外しします。ページ内でこの文字列と一致した箇所がハイライトされます。</p>
   <div id="tags-summary" class="tags-summary" hidden></div>
   <div id="tags-body">
     <div id="tag-picker"></div>
@@ -169,24 +257,73 @@
       <span id="tags-error" class="field-error" role="alert" hidden></span>
     </div>
   </div>
-  <label>日付タグ(ページ内の月日の表記と一致した箇所がハイライトされます。年は問いません)</label>
-  <div class="dates"><span id="date-chips" class="dates"></span><input type="date" id="add-date" title="日付を追加"></div>
-  <label>マーカーの色</label>
+  <div class="title-row"><label>日付</label><button type="button" class="info" aria-expanded="false" aria-controls="info-dates" aria-label="日付の説明">!</button></div>
+  <p id="info-dates" class="info-pop" role="note" hidden></p>
+  <div class="dates"><span id="date-chips" class="dates"></span>
+    <span id="date-add" class="date-add"><input type="date" id="add-date" title="日付を設定"><label class="yearly"><input type="checkbox" id="date-yearly">毎年くり返す</label></span>
+  </div>
+  <div class="title-row"><label>重要度</label><button type="button" class="info" aria-expanded="false" aria-controls="info-imp" aria-label="重要度の説明">!</button></div>
+  <p id="info-imp" class="info-pop" role="note" hidden>入力は任意です(初期値は「通常」)。「重要」にすると、予定の緊急度が同じメモの中で、表示の優先順位が上がります。タグの一致条件は変わりません。</p>
+  <div class="seg" role="group" aria-label="重要度">
+    <button id="imp-normal" type="button" aria-pressed="true">通常</button>
+    <button id="imp-important" type="button" aria-pressed="false">重要</button>
+  </div>
+  <div class="title-row"><label>マーカーの色</label><button type="button" class="info" aria-expanded="false" aria-controls="info-color" aria-label="マーカーの色の説明">!</button></div>
+  <p id="info-color" class="info-pop" role="note" hidden>入力は任意です。「自動」のままなら、設定の配色に従います(自動配色では、予定の緊急度に応じた色。手動配色では、既定の色)。色を選ぶと、このメモは、いつもその色になります。色の追加・削除や配色の切り替えは、「設定」タブで行います。</p>
   <div class="colors">
+    <button id="color-auto" type="button" aria-pressed="true">自動</button>
     <span id="swatches" class="colors"></span>
-    <input type="color" id="add-color" value="#d9d9d2" title="色を追加">
-    <button id="del-color" type="button">選択中の色をパレットから削除</button>
   </div>
   <label>本文</label>
   <textarea id="body"></textarea>
   <div class="actions">
     <button id="save" class="primary">保存</button>
     <button id="delete">削除</button>
+    <button id="hide" type="button" disabled>このメモを表示しない</button>
     <span id="status"></span>
   </div>
 </main>
+<main id="settings" class="pane" hidden>
+  <h2 class="set-h">設定</h2>
+  <section class="set-sec">
+    <div class="title-row"><h3>ページ上のマーカー</h3><button type="button" class="info" aria-expanded="false" aria-controls="info-marker" aria-label="マーカーの表示の説明">!</button></div>
+    <p id="info-marker" class="info-pop" role="note" hidden>通常: これまでどおり、一致した語に色を付けます。控えめ: 色は塗らず、下線だけにします。非表示: ページ上にはタグのマーカーを出しません(関連メモは、ツールバーのバッジとサイドパネルの一覧で確認できます)。日付のマーカーは、この設定の対象外です。</p>
+    <div class="seg" role="group" aria-label="マーカーの表示">
+      <button id="mk-normal" type="button" aria-pressed="true">通常</button><button id="mk-subtle" type="button" aria-pressed="false">控えめ</button><button id="mk-off" type="button" aria-pressed="false">非表示</button>
+    </div>
+  </section>
+  <section class="set-sec">
+    <div class="title-row"><h3>配色</h3><button type="button" class="info" aria-expanded="false" aria-controls="info-color-mode" aria-label="配色の説明">!</button></div>
+    <p id="info-color-mode" class="info-pop" role="note" hidden>自動配色: 色が未設定のメモを、予定の緊急度(通常 / 期限が近い / 当日)で塗り分けます。手動配色: 色が未設定のメモは、既定の色になります。メモに色を選んである場合は、どちらの設定でも、その色のままです。緊急度は、色だけでなく、文字のラベルでも示されます。</p>
+    <div class="seg" role="group" aria-label="配色の方式">
+      <button id="cm-auto" type="button" aria-pressed="true">自動配色</button><button id="cm-manual" type="button" aria-pressed="false">手動配色</button>
+    </div>
+    <h4 class="set-sub">自動配色の色</h4>
+    <div class="tier-row"><label for="tc-normal">通常</label><input type="color" id="tc-normal"></div>
+    <div class="tier-row"><label for="tc-soon" id="tc-soon-label"></label><input type="color" id="tc-soon"></div>
+    <div class="tier-row"><label for="tc-today">予定当日</label><input type="color" id="tc-today"></div>
+    <p id="tc-warn" class="field-error" role="alert" hidden></p>
+    <button id="tc-reset" type="button">自動配色の色を初期色に戻す</button>
+    <h4 class="set-sub">メモに選べる色(パレット)</h4>
+    <div id="pal-swatches" class="colors"></div>
+    <div class="tier-row"><label for="pal-add">色を追加</label><input type="color" id="pal-add" value="#d9d9d2"></div>
+    <h4 class="set-sub">メモの色をまとめて戻す</h4>
+    <button id="colors-reset-all" type="button">すべてのメモの色を「自動」に戻す</button>
+  </section>
+  <section class="set-sec">
+    <div class="title-row"><h3>非表示のメモ</h3></div>
+    <ul id="set-hidden"></ul>
+    <p id="set-hidden-empty" class="set-empty">非表示のメモはありません。</p>
+  </section>
+  <section class="set-sec">
+    <div class="title-row"><h3>自動で表示を控えているメモ</h3></div>
+    <ul id="set-suppressed"></ul>
+    <p id="set-suppressed-empty" class="set-empty">表示を控えているメモはありません。</p>
+  </section>
+  <p id="set-msg" class="field-error" role="alert" hidden></p>
+</main>
 <main id="calendar" class="pane" hidden>
-  <div class="cal-head"><button id="prev">◀</button><strong id="cal-label"></strong><button id="next">▶</button><button id="today">今日</button></div>
+    <div class="cal-head"><button id="prev">◀</button><strong id="cal-label"></strong><button id="next">▶</button><button id="today">今日</button></div>
   <div id="cal-grid" class="cal-grid"></div>
   <div id="day-panel"></div>
 </main>

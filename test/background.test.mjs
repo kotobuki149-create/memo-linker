@@ -1,4 +1,4 @@
-// 背景スクリプト: ハイライトのクリック → サイドパネル(失敗したら新しいタブ)
+// 背景スクリプト: ハイライトのクリック → サイドパネル(失敗したら新しいタブ)、アイコンのクリック、タブごとの関連メモとバッジ
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
@@ -8,20 +8,29 @@ import { readFile } from "node:fs/promises";
 await build({ entryPoints: ["src/background.ts"], bundle: true, format: "iife", outfile: ".tmp/bg/background.js", logLevel: "silent" });
 const code = await readFile(".tmp/bg/background.js", "utf8");
 
-function load({ openResult = "ok" } = {}) {
+function load({ openResult = "ok", session = {}, local = { dataVersion: 2 } } = {}) {
   const calls = [];
+  const badges = [];
   const listeners = {};
   const ev = (name) => ({ addListener: (fn) => (listeners[name] = fn) });
   const chrome = {
-    alarms: { create() {}, onAlarm: ev("alarm") },
-    runtime: { getURL: (p) => "chrome-extension://test/" + p, onInstalled: ev("installed"), onStartup: ev("startup"), onMessage: ev("message") },
+    runtime: { getURL: (p) => "chrome-extension://test/" + p, onMessage: ev("message"), onInstalled: ev("installed"), onStartup: ev("startup") },
     storage: {
-      local: { get: async () => ({}) },
-      session: { set: async (o) => calls.push(["session.set", JSON.parse(JSON.stringify(o))]) },
-      onChanged: ev("changed"),
+      local: {
+        get: async (k) => Object.fromEntries((Array.isArray(k) ? k : [k]).filter((x) => x in local).map((x) => [x, local[x]])),
+        set: async (o) => void Object.assign(local, JSON.parse(JSON.stringify(o))),
+      },
+      session: {
+        get: async (k) => Object.fromEntries((Array.isArray(k) ? k : [k]).filter((x) => x in session).map((x) => [x, session[x]])),
+        set: async (o) => {
+          const plain = JSON.parse(JSON.stringify(o));
+          Object.assign(session, plain);
+          calls.push(["session.set", plain]);
+        },
+      },
     },
-    action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {}, setTitle: async () => {}, onClicked: ev("clicked") },
-    tabs: { create: async (o) => calls.push(["tabs.create", o.url]) },
+    action: { setBadgeText: async (o) => void badges.push({ tabId: o.tabId, text: o.text }), setBadgeBackgroundColor: async () => {}, onClicked: ev("clicked") },
+    tabs: { create: async (o) => calls.push(["tabs.create", o.url]), onUpdated: ev("tabUpdated"), onRemoved: ev("tabRemoved") },
     sidePanel: {
       open: (o) => {
         calls.push(["sidePanel.open", JSON.parse(JSON.stringify(o))]);
@@ -31,7 +40,7 @@ function load({ openResult = "ok" } = {}) {
     },
   };
   vm.runInNewContext(code, { chrome, console });
-  return { calls, send: (msg, sender) => listeners.message(msg, sender) };
+  return { calls, badges, session, local, send: (msg, sender) => listeners.message(msg, sender), click: (tab) => listeners.clicked(tab), updated: (id, info) => listeners.tabUpdated(id, info), removed: (id) => listeners.tabRemoved(id) };
 }
 const names = (calls) => calls.map((c) => c[0]);
 const tick = () => new Promise((r) => setTimeout(r, 10));
@@ -66,4 +75,71 @@ test("タブの情報がないメッセージは、新しいタブで開く。�
   b.send(undefined, { tab: { id: 1, windowId: 1 } });
   await tick();
   assert.deepEqual(b.calls, []);
+});
+
+const M = (memoId, extra = {}) => ({ memoId, tier: "normal", days: null, important: false, kinds: 3, updatedAt: 1, ...extra });
+const sender = { tab: { id: 7, windowId: 3 } };
+
+test("ページの関連メモ: タブごとに保存し、そのタブのバッジに件数を出す(バッジの件数だけでは、抑制を始めない)", async () => {
+  const b = load();
+  b.send({ type: "page-result", matched: [M("a"), M("b", { tier: "today", days: 0 })] }, sender);
+  b.send({ type: "page-result", matched: [M("c")] }, { tab: { id: 9, windowId: 3 } });
+  await tick();
+  assert.deepEqual(b.badges.filter((x) => x.tabId === 7).at(-1), { tabId: 7, text: "2" });
+  assert.deepEqual(b.badges.filter((x) => x.tabId === 9).at(-1), { tabId: 9, text: "1" });
+  assert.deepEqual(Object.keys(b.session.tabResults).sort(), ["7", "9"]);
+  assert.deepEqual(b.session.tabResults["7"].map((m) => m.memoId), ["a", "b"]);
+  assert.equal("suppressions" in b.session, false, "バッジに出しただけでは、抑制の状態を作らない");
+});
+
+test("ページの関連メモ: 結果が空ならバッジを消し、そのタブの結果を捨てる。3件を超える分と不正な項目は捨てる", async () => {
+  const b = load();
+  b.send({ type: "page-result", matched: [M("a"), M("b"), M("c"), M("d"), { memoId: "bad", tier: "?" }, null] }, sender);
+  await tick();
+  assert.deepEqual(b.session.tabResults["7"].map((m) => m.memoId), ["a", "b", "c"]);
+  assert.equal(b.badges.at(-1).text, "3");
+  b.send({ type: "page-result", matched: [] }, sender);
+  await tick();
+  assert.equal(b.badges.at(-1).text, "");
+  assert.equal("7" in b.session.tabResults, false);
+});
+
+test("タブのページを読み込み直す・閉じると、そのタブの結果とバッジを消す。タブの情報がない通知は無視する", async () => {
+  const b = load();
+  b.send({ type: "page-result", matched: [M("a")] }, sender);
+  await tick();
+  b.updated(7, { status: "complete" });
+  await tick();
+  assert.equal(b.badges.at(-1).text, "1", "読み込み中でなければ、そのまま");
+  b.updated(7, { status: "loading" });
+  await tick();
+  assert.equal(b.badges.at(-1).text, "");
+  b.send({ type: "page-result", matched: [M("a")] }, sender);
+  await tick();
+  b.removed(7);
+  await tick();
+  assert.equal("7" in b.session.tabResults, false);
+  const n = b.badges.length;
+  b.send({ type: "page-result", matched: [M("a")] }, {});
+  await tick();
+  assert.equal(b.badges.length, n);
+});
+
+test("ツールバーのアイコン: サイドパネルを開き(自動では開かない)、一覧を出す指示(id が空)を書き込む。開けなければ管理画面を新しいタブで開く", async () => {
+  const ok = load();
+  ok.click({ id: 7, windowId: 3 });
+  await tick();
+  assert.deepEqual(ok.calls[0], ["sidePanel.open", { windowId: 3 }]);
+  assert.equal(ok.calls[1][1].panelMemo.id, "");
+  assert.ok(!names(ok.calls).includes("tabs.create"));
+  for (const openResult of ["reject", "throw"]) {
+    const ng = load({ openResult });
+    ng.click({ id: 7, windowId: 3 });
+    await tick();
+    assert.deepEqual(ng.calls.find((c) => c[0] === "tabs.create"), ["tabs.create", "chrome-extension://test/memos.html"], openResult);
+  }
+  const noWin = load();
+  noWin.click({ id: 7 });
+  await tick();
+  assert.deepEqual(names(noWin.calls), ["tabs.create"]);
 });
